@@ -91,6 +91,23 @@ test('invalid dimensions fail before DDL and legacy vectors migrate to cosine in
     } finally { updated.close(); }
 });
 
+test('waitIdle waits for the retry prompted during a failed batch', async () => {
+    const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
+    const retried = Promise.withResolvers(), finish = Promise.withResolvers();
+    const scheduler = new IdleScheduler({ watermarkMs: 1, async run(paths) {
+        if (paths.includes('second')) { retried.resolve(paths); await finish.promise; return; }
+        entered.resolve(); await proceed.promise; throw Error('first failed');
+    } });
+    const timer = setTimeout(() => {}, 4000);
+    try {
+        scheduler.notify('first'); const first = scheduler.waitIdle();
+        await entered.promise; scheduler.notify('second'); proceed.resolve();
+        await assert.rejects(first, /first failed/);
+        assert.deepEqual((await retried.promise).sort(), ['first','second']);
+        const idle = scheduler.waitIdle(); finish.resolve(); await idle;
+    } finally { clearTimeout(timer); scheduler.stop(); }
+});
+
 test('profiling refuses linked profile files for both reading and appending', () => {
     const root = project(); mkdirSync(join(root, '.codeintel'));
     const outside = join(dir, 'original.jsonl');
@@ -135,7 +152,7 @@ test('missing or malformed V8 data preserves the last successful coverage rows',
     const root = project(); writeFileSync(join(root, 'sample.test.mjs'), '');
     const db = openIndexDb(root, { create: true });
     db.prepare('INSERT INTO coverage_matrix VALUES(?,?,?,?)').run('sample.test.mjs','lib.mjs','fn',1);
-    for (const content of [null, '{', '{}']) {
+    for (const content of [null, '{', '{}', JSON.stringify({ result: [{ url: 'file:///module', functions: [{ functionName: 'fn' }] }] })]) {
         const spawn = mock.method(child, 'spawnSync', (_cmd, _args, opts) => {
             if (content !== null) writeFileSync(join(opts.env.NODE_V8_COVERAGE, 'coverage-fixture.json'), content);
             return { status: 0 };

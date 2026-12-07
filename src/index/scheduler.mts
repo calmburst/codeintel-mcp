@@ -46,6 +46,7 @@ export class IdleScheduler {
             this._signalIdle();
             return;
         }
+        this.failure = null;
         const batch = [...this.pending];
         this.pending = new Set(); // снимок батча; новые события копятся заново
         this.running = true;
@@ -73,7 +74,7 @@ export class IdleScheduler {
 
     // Дождаться, пока очередь опустеет и прогоны завершатся (для тестов).
     waitIdle() {
-        if (this.failure) return Promise.reject(this.failure);
+        if (this.failure && !this.timer && !this.running) return Promise.reject(this.failure);
         if (!this.running && this.pending.size === 0 && !this.timer) return Promise.resolve();
         return new Promise<void>((resolve, reject) => this._idleResolvers.push({ resolve, reject }));
     }

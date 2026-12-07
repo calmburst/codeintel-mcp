@@ -211,14 +211,19 @@ async function runJobInProjectState(root: string, cfg: CodeIntelConfig, type, pa
                 const covTests = coverageAffected(db, { changedFiles, changedSymbols: payload.changedSymbols });
                 serverTests = [...new Set([...serverTests, ...covTests])].filter(file => !file.startsWith('apps/web/'));
                 const res = runNodeTests(root, serverTests, { type: 'test-affected', jobId });
-                const webPlanned = aff.vitest.related.length > 0 || aff.vitest.affectedTestFiles.length > 0;
+                const fromCoverage = covTests.filter(file => file.startsWith('apps/web/'));
+                const webFiles = aff.vitest.affectedTestFiles === 'ALL'
+                    ? (resolveProjectPath(root, 'apps/web', { missing: true, directory: true }).exists ? 'ALL' : fromCoverage)
+                    : [...new Set([...aff.vitest.affectedTestFiles, ...fromCoverage])];
+                const webPlan = { ...aff.vitest, affectedTestFiles: webFiles };
+                const webPlanned = webFiles.length > 0 || webPlan.related.length > 0;
                 const complete = !webPlanned && res.testsRun > 0;
                 await withResources([rootWriteResource(root)], async () => {
-                    if (complete) writeTestResult(db, root, cfg, 'affected', res);
+                    if (complete || res.failed) writeTestResult(db, root, cfg, 'affected', res);
                     else db.prepare("DELETE FROM check_cache WHERE target='tests:affected' AND check_type='node-test'").run();
                 });
                 return { type, affected: aff, complete, status: res.failed ? 'failed' : complete ? 'passed' : 'incomplete',
-                    web: { status: webPlanned ? 'not-run' : 'not-applicable', plan: aff.vitest }, serverTestsRun: res.testsRun, ...res };
+                    web: { status: webPlanned ? 'not-run' : 'not-applicable', plan: webPlan }, serverTestsRun: res.testsRun, ...res };
             }
             case 'test_full': {
                 let res;

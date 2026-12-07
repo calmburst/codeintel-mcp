@@ -47,14 +47,22 @@ function Get-CodeIntelOrdinaryPath {
 # The sentinel persists. Only the open FileShare.None handle denotes an active reindex.
 function Open-CodeIntelReindexLock {
     param([string]$Path)
-    return [System.IO.File]::Open($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            return [System.IO.File]::Open($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        } catch [System.IO.IOException] {
+            if ($timer.ElapsedMilliseconds -ge 1500) { throw }
+            Start-Sleep -Milliseconds 25
+        }
+    }
 }
 
 function Test-CodeIntelReindexLocked {
     param([string]$Path)
     if (-not [System.IO.File]::Exists($Path)) { return $false }
     try {
-        $probe = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+        $probe = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
         $probe.Dispose()
         return $false
     } catch [System.IO.FileNotFoundException] {

@@ -1,11 +1,11 @@
 // Лёгкая наблюдаемость CodeIntel: bounded JSONL без отдельной БД и фонового процесса.
 // Библиотека ничего не регистрирует в CLI/MCP: вызывающие операции создают span, отмечают фазы
 // и завершают его результатом. Любая ошибка профайлера подавляется — диагностика не должна ломать tool call.
-import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { projectDir, readOrdinaryFile } from './paths.mjs';
+import { projectDir, withProjectState } from './paths.mjs';
 
 const PROFILE_VERSION = 1;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -41,10 +41,17 @@ function boundedObject(value, { maxKeys = 24, maxString = 240 }: { maxKeys?: num
     return out;
 }
 
-function readProfile(path: string, encoding: BufferEncoding) {
+function readProfile(root: string, path: string) {
     const file = lstatSync(path, { bigint: true });
     if (!file.isFile() || file.nlink !== 1n) throw new Error('unsafe profile file');
-    return readOrdinaryFile(path, { identity: String(file.dev) + ':' + file.ino, singleLink: true, encoding });
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+        const info = fstatSync(fd, { bigint: true });
+        if (profilePath(root) !== path || !info.isFile() || info.nlink !== 1n || info.dev !== file.dev || info.ino !== file.ino) {
+            throw new Error('profile file changed');
+        }
+        return readFileSync(fd, 'utf8');
+    } finally { closeSync(fd); }
 }
 
 function appendProfile(root: string, path: string, text: string) {
@@ -62,10 +69,11 @@ function appendProfile(root: string, path: string, text: string) {
     } finally { closeSync(fd); }
 }
 
-function trimProfileFile(path: string) {
+function trimProfileFile(root: string, path: string) {
     try {
-        if (!existsSync(path) || statSync(path).size <= MAX_BYTES) return;
-        const source = readProfile(path, 'utf8').split(/\r?\n/).filter(Boolean);
+        const original = lstatSync(path, { bigint: true });
+        if (!original.isFile() || original.nlink !== 1n || original.size <= MAX_BYTES) return;
+        const source = readProfile(root, path).split(/\r?\n/).filter(Boolean);
         const lines = [];
         const budget = Math.floor(MAX_BYTES * 0.8);
         let bytes = 0;
@@ -78,8 +86,18 @@ function trimProfileFile(path: string) {
         }
         lines.reverse();
         const tmp = `${path}.${randomUUID()}.tmp`;
-        writeFileSync(tmp, `${lines.join('\n')}\n`, { flag: 'wx', mode: 0o600 });
-        renameSync(tmp, path);
+        if (profilePath(root) !== path) return;
+        const fd = openSync(tmp, 'wx', 0o600);
+        try {
+            const info = fstatSync(fd, { bigint: true });
+            if (profilePath(root) !== path || !info.isFile() || info.nlink !== 1n) return;
+            writeFileSync(fd, `${lines.join('\n')}\n`, 'utf8');
+            const named = lstatSync(tmp, { bigint: true });
+            const dest = lstatSync(path, { bigint: true });
+            if (profilePath(root) !== path || !named.isFile() || named.nlink !== 1n || named.dev !== info.dev || named.ino !== info.ino
+                || dest.dev !== original.dev || dest.ino !== original.ino || dest.nlink !== 1n) return;
+            renameSync(tmp, path);
+        } finally { closeSync(fd); }
     } catch {
         // best effort: параллельный writer или read-only FS не должны влиять на основной вызов
     }
@@ -88,35 +106,37 @@ function trimProfileFile(path: string) {
 // Низкоуровневая запись уже рассчитанного события. Экспортирована для адаптеров gateway/job manager.
 export function recordProfile(root: string, event) {
     if (!root || !event?.tool) return false;
-    const path = profilePath(root);
     try {
-        mkdirSync(dirname(path), { recursive: true });
-        const normalized = {
-            v: PROFILE_VERSION,
-            ts: Number(event.ts) || Date.now(),
-            tool: String(event.tool).slice(0, 96),
-            ok: event.ok !== false,
-            latencyMs: roundMs(event.latencyMs),
-            breakdown: boundedObject(event.breakdown),
-            outputBytes: event.outputBytes == null ? null : Math.max(0, Math.trunc(event.outputBytes)),
-            cache: boundedObject(event.cache),
-            degradation: Array.isArray(event.degradation)
-                ? event.degradation.map((x) => String(x).slice(0, 96)).slice(0, 12)
-                : event.degradation
-                  ? [String(event.degradation).slice(0, 96)]
-                  : [],
-            meta: boundedObject(event.meta),
-            ...(event.errorCode ? { errorCode: String(event.errorCode).slice(0, 96) } : {}),
-        };
-        appendProfile(root, path, `${JSON.stringify(normalized)}\n`);
-        const writes = (writesByPath.get(path) || 0) + 1;
-        writesByPath.set(path, writes);
-        // CLI обычно живёт один вызов: первый write каждого процесса тоже обязан проверить bound.
-        if (writes === 1 || writes % TRIM_CHECK_EVERY === 0) trimProfileFile(path);
-        return true;
-    } catch {
-        return false;
-    }
+        return withProjectState(() => recordInState(root, event));
+    } catch { return false; }
+}
+
+function recordInState(root: string, event) {
+    const path = profilePath(root);
+    mkdirSync(dirname(path), { recursive: true });
+    const normalized = {
+        v: PROFILE_VERSION,
+        ts: Number(event.ts) || Date.now(),
+        tool: String(event.tool).slice(0, 96),
+        ok: event.ok !== false,
+        latencyMs: roundMs(event.latencyMs),
+        breakdown: boundedObject(event.breakdown),
+        outputBytes: event.outputBytes == null ? null : Math.max(0, Math.trunc(event.outputBytes)),
+        cache: boundedObject(event.cache),
+        degradation: Array.isArray(event.degradation)
+            ? event.degradation.map((x) => String(x).slice(0, 96)).slice(0, 12)
+            : event.degradation
+              ? [String(event.degradation).slice(0, 96)]
+              : [],
+        meta: boundedObject(event.meta),
+        ...(event.errorCode ? { errorCode: String(event.errorCode).slice(0, 96) } : {}),
+    };
+    appendProfile(root, path, `${JSON.stringify(normalized)}\n`);
+    const writes = (writesByPath.get(path) || 0) + 1;
+    writesByPath.set(path, writes);
+    // CLI обычно живёт один вызов: первый write каждого процесса тоже обязан проверить bound.
+    if (writes === 1 || writes % TRIM_CHECK_EVERY === 0) trimProfileFile(root, path);
+    return true;
 }
 
 // Span поддерживает синхронные и async-фазы. finish/fail идемпотентны.
@@ -189,12 +209,10 @@ function stats(values) {
 
 // Read-only сводка для будущей команды profile: ограничивает чтение хвостом и не требует schema migration.
 export function profileSummary(root: string, { tool, sinceMs = 24 * 60 * 60 * 1000, limit = KEEP_EVENTS }: { tool?: string; sinceMs?: number; limit?: number } = {}) {
-    const path = profilePath(root);
-    if (!existsSync(path)) return { events: 0, tools: [], windowMs: sinceMs };
     let events = [];
     try {
         const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 0);
-        events = readProfile(path, 'utf8')
+        events = withProjectState(() => readProfile(root, profilePath(root)))
             .split(/\r?\n/)
             .filter(Boolean)
             .slice(-Math.max(1, Math.min(KEEP_EVENTS, Math.trunc(Number(limit) || KEEP_EVENTS))))
@@ -206,7 +224,8 @@ export function profileSummary(root: string, { tool, sinceMs = 24 * 60 * 60 * 10
                 }
             })
             .filter((x) => x && x.ts >= cutoff && (!tool || x.tool === tool));
-    } catch {
+    } catch (error) {
+        if (error.code === 'ENOENT') return { events: 0, tools: [], windowMs: sinceMs };
         return { events: 0, tools: [], windowMs: sinceMs, degraded: 'profile-read-failed' };
     }
 

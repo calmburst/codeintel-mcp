@@ -4,7 +4,7 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { diag, Severity } from '../normalize.mjs';
 import { nearestUp } from '../cacheKey.mjs';
@@ -18,14 +18,22 @@ function targetRequire(root: string, relPath) {
     return createRequire(resolveProjectPath(root, relPath || 'package.json', { missing: true }).abs);
 }
 
+function loadFailure(req: NodeRequire, name: string, root: string, rel: string, error: Error) {
+    // Resolution and module evaluation fail for different reasons. Only an absent package is optional.
+    const exists = (req.resolve.paths(name) || []).some(dir => existsSync(resolve(dir, name, 'package.json')));
+    if (!exists) return { available: false, version: '', diagnostics: [], skipped: name + '-not-resolved' };
+    return { available: true, version: '', diagnostics: [diag({ source: name === 'typescript' ? 'tsc' : name,
+        file: resolve(root, rel), severity: Severity.Error, code: 'RUNNER_LOAD_FAILED', message: error.message })] };
+}
+
 export async function runPrettier(root: string, relPath) {
     const req = targetRequire(root, relPath);
     let prettier, version;
     try {
         prettier = req('prettier');
         version = req('prettier/package.json').version;
-    } catch {
-        return { available: false, version: '', diagnostics: [], skipped: 'prettier-not-resolved' };
+    } catch (error) {
+        return loadFailure(req, 'prettier', root, relPath, error);
     }
     const target = resolveProjectPath(root, relPath);
     const abs = resolve(root, target.rel);
@@ -50,8 +58,8 @@ export async function runEslint(root: string, relPath) {
     try {
         ({ ESLint } = req('eslint'));
         version = req('eslint/package.json').version;
-    } catch {
-        return { available: false, version: '', diagnostics: [], skipped: 'eslint-not-resolved' };
+    } catch (error) {
+        return loadFailure(req, 'eslint', root, relPath, error);
     }
     const abs = resolveProjectPath(root, relPath).abs;
     try {
@@ -88,8 +96,10 @@ const lsCache = new Map();
 function getLanguageService(ts, tsconfigPath, root: string) {
     let entry = lsCache.get(tsconfigPath);
     if (entry) return entry;
-    const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile).config;
+    const { config, error } = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+    if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, ' '));
     const parsed = ts.parseJsonConfigFileContent(config, ts.sys, tsconfigPath.replace(/[^\\/]+$/, ''));
+    if (parsed.errors?.length) throw new Error(parsed.errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ')).join('\n'));
     const versions = new Map();
     const host = {
         getScriptFileNames: () => parsed.fileNames,
@@ -128,8 +138,8 @@ export async function runTsc(root: string, relPath) {
     try {
         ts = req('typescript');
         version = req('typescript/package.json').version;
-    } catch {
-        return { available: false, version: '', diagnostics: [], skipped: 'typescript-not-resolved' };
+    } catch (error) {
+        return loadFailure(req, 'typescript', root, relPath, error);
     }
     if (!/\.(?:[mc]?ts|tsx)$/i.test(relPath)) return { available: false, version, diagnostics: [], skipped: 'not-ts' };
     const target = resolveProjectPath(root, relPath).abs;
@@ -144,6 +154,9 @@ export async function runTsc(root: string, relPath) {
             try {
                 const snapshot = api.updateSnapshot({ openProjects: [tsconfig] });
                 const program = snapshot.getProject(tsconfig)?.program;
+                const configErrors = program?.getConfigFileParsingDiagnostics() ?? [];
+                if (configErrors.length) return { available: true, version, diagnostics: configErrors.map(d =>
+                    diag({ source: 'tsc', file: tsconfig, severity: Severity.Error, code: 'TS' + d.code, message: d.text })) };
                 const source = program?.getSourceFile(abs);
                 if (!source) return { available: false, version, diagnostics: [], skipped: 'not-in-project' };
                 const errors = [...program.getSyntacticDiagnostics(abs), ...program.getSemanticDiagnostics(abs)];

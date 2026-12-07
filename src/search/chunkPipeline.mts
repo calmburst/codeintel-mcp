@@ -1,4 +1,4 @@
-import { vectorSchemaSql } from '../core/schema.mjs';
+import { checkedDimension, vectorSchemaSql } from '../core/schema.mjs';
 import type { CodeIntelConfig } from '../core/config.mjs';
 // Конвейер чанков (M2): синхронная запись чанков в reindex-транзакцию + асинхронный эмбеддинг.
 // Двухуровневый skip §9.1: неизменный chunk_hash → чанк (и его вектор) переиспользуется без re-embed.
@@ -406,6 +406,7 @@ async function embedPendingUnlocked(root: string, cfg: CodeIntelConfig, { limit,
 
 // embed_rebuild: пересоздать vec_chunks под текущую размерность и пере-эмбеддить всё (§10.3, смена модели).
 export async function embedRebuild(root: string, cfg: CodeIntelConfig, options: Record<string, any> = {}) {
+    checkedDimension(cfg.embedDim);
     const signal = embeddingSignal(cfg, options);
     checkEmbeddingDeadline(signal);
     const run = () => embedRebuildUnlocked(root, cfg, options, signal);

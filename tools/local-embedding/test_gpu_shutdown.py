@@ -4,11 +4,33 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from gpu import CudaBackend, TelemetryProcess
 
 
 class CudaShutdownTest(unittest.TestCase):
+    def test_header_delivered_after_deadline_is_refused_even_before_timer_callback(self):
+        backend = CudaBackend.__new__(CudaBackend)
+        backend.stopping = threading.Event()
+        backend.failed = None
+        backend.deadline = time.monotonic() - 1
+        backend.read = lambda size: bytes(size)
+        backend.cancel = Mock()
+        with patch("gpu.threading.Timer"), self.assertRaisesRegex(RuntimeError, "expired"):
+            backend.read_header()
+        backend.cancel.assert_called_once()
+
+    def test_worker_cleanup_runs_when_sensor_stop_raises(self):
+        backend = CudaBackend.__new__(CudaBackend)
+        backend.quit = threading.Event()
+        backend.sensor = Mock()
+        backend.sensor.stop.side_effect = OSError("fixture sensor failure")
+        backend.close_worker = Mock()
+        with self.assertRaises(OSError):
+            backend.close()
+        backend.close_worker.assert_called_once()
+
     def test_unresponsive_native_sensor_has_bounded_sample_and_shutdown(self):
         sensor = TelemetryProcess([sys.executable, "-c", "import time; time.sleep(60)"])
         start = time.monotonic()

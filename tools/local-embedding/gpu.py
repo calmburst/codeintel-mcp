@@ -50,11 +50,17 @@ class TelemetryProcess:
             if value is None:
                 return
 
-    def sample(self, timeout):
-        try:
-            value = self.samples.get(timeout=timeout)
-        except queue.Empty:
-            raise RuntimeError("CUDA telemetry timed out") from None
+    def sample(self, timeout, stopping=None):
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or (stopping is not None and stopping.is_set()):
+                raise RuntimeError("CUDA telemetry timed out or stopped")
+            try:
+                value = self.samples.get(timeout=min(.1, left))
+                break
+            except queue.Empty:
+                continue
         if value is None:
             raise RuntimeError("CUDA telemetry process exited")
         stamp, temp, util = value
@@ -70,7 +76,8 @@ class TelemetryProcess:
 
     def close(self):
         self.child.stdin.close()
-        self.child.stdout.close()
+        if not self.receiver.is_alive():
+            self.child.stdout.close()
 
 
 class CudaBackend:
@@ -135,7 +142,11 @@ class CudaBackend:
         try:
             if self.failed or self.stopping.is_set():
                 raise RuntimeError(self.failed or "embedding service is stopping")
-            return struct.unpack("<iII", self.read(12))
+            header = struct.unpack("<iII", self.read(12))
+            if self.failed or self.stopping.is_set() or time.monotonic() >= self.deadline:
+                self.cancel()
+                raise RuntimeError(self.failed or "CUDA startup header expired or stopped")
+            return header
         finally:
             startup_watchdog.cancel()
             startup_watchdog.join()
@@ -150,7 +161,7 @@ class CudaBackend:
                     if self.busy:
                         raise RuntimeError("embedding service is stopping")
                     break
-                temp, util = self.sensor.sample(.5 if self.metrics else 10)
+                temp, util = self.sensor.sample(.5 if self.metrics else 10, self.quit)
                 now = time.monotonic()
                 if self.busy:
                     if now - last > .6:
@@ -250,7 +261,12 @@ class CudaBackend:
 
     def close(self):
         self.quit.set()
-        self.sensor.stop()
+        try:
+            self.sensor.stop()
+        finally:
+            self.close_worker()
+
+    def close_worker(self):
         if self.process is not None:
             if self.process.poll() is None and not self.busy and not self.failed:
                 try:
@@ -266,7 +282,7 @@ class CudaBackend:
                     self.process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self.process.kill()
-                    self.process.wait()
+                    self.process.wait(timeout=3)
             with contextlib.suppress(OSError):
                 self.process.stdin.close()
             self.process.stdout.close()

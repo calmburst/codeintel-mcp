@@ -50,7 +50,13 @@ function parseV8Coverage(covDir, root: string, testRel) {
         if (!Array.isArray(data?.result) || !data.result.length) throw new Error('invalid V8 coverage report');
         for (const r of data.result) {
             if (typeof r?.url !== 'string' || !Array.isArray(r.functions)) throw new Error('invalid V8 script coverage');
-            if (!r.url || !r.url.startsWith('file:')) continue;
+            for (const fn of r.functions) {
+                if (typeof fn?.functionName !== 'string' || !Array.isArray(fn.ranges) || !fn.ranges.length
+                    || !fn.ranges.every(rg => Number.isSafeInteger(rg?.count) && rg.count >= 0
+                        && Number.isSafeInteger(rg.startOffset) && Number.isSafeInteger(rg.endOffset)
+                        && rg.startOffset >= 0 && rg.endOffset >= rg.startOffset)) throw new Error('invalid V8 function coverage');
+            }
+            if (!r.url.startsWith('file:')) continue;
             let target;
             try {
                 target = resolveProjectPath(root, fileURLToPath(r.url));
