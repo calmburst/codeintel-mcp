@@ -114,6 +114,7 @@ export function recordProfile(root: string, event) {
 function recordInState(root: string, event) {
     const path = profilePath(root);
     mkdirSync(dirname(path), { recursive: true });
+    if (profilePath(root) !== path) return false; // Pin the new directory before opening its first profile.
     const normalized = {
         v: PROFILE_VERSION,
         ts: Number(event.ts) || Date.now(),

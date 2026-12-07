@@ -4,7 +4,7 @@ import child, { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { syncBuiltinESMExports } from 'node:module';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -117,6 +117,28 @@ test('profiling refuses linked profile files for both reading and appending', ()
     assert.equal(recordProfile(root, { tool: 'append' }), false);
     assert.equal(readFileSync(outside, 'utf8'), bytes);
     assert.equal(profileSummary(root).events, 0);
+});
+
+test('first profile append pins the newly created directory before opening the file', () => {
+    const root = project(), path = profilePath(root);
+    const parent = join(path, '..');
+    let opened = false;
+    const open = fs.openSync, stat = fs.lstatSync;
+    const openSpy = mock.method(fs, 'openSync', (...args) => {
+        const fd = open(...args);
+        if (args[0] === path) opened = true;
+        return fd;
+    });
+    const statSpy = mock.method(fs, 'lstatSync', (...args) => {
+        const result = stat(...args);
+        if (opened && args[0] === parent && args[1]?.bigint && result) result.ino += 1n;
+        return result;
+    });
+    syncBuiltinESMExports();
+    try { assert.equal(recordProfile(root, { tool: 'fixture' }), false); }
+    finally { statSpy.mock.restore(); openSpy.mock.restore(); syncBuiltinESMExports(); }
+    assert.ok(opened);
+    assert.equal(readFileSync(path).length, 0);
 });
 
 test('web-only affected plan is explicitly incomplete and never cached as successful', async () => {
