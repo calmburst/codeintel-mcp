@@ -4,6 +4,7 @@ import ctypes
 import os
 from pathlib import Path
 import signal
+import select
 import socket
 import struct
 import subprocess
@@ -128,21 +129,44 @@ class OwnedProcess:
                 self.process.stdin.close()
         if self.job:
             self.job.close()
-        elif self.process is not None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.process.pid, signal.SIGTERM)
         if self.process is not None:
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                if self.job:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
                     self.process.kill()
-            finally:
-                # The wrapper may exit on TERM before its backend has exited.
-                if not self.job:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(self.process.pid, signal.SIGKILL)
-                self.process.wait()
+                    self.process.wait(timeout=5)
+
+
+def supervise_posix(argv):
+    """Keep the supervisor outside the launcher's group so it can return its status."""
+    stopped = False
+
+    def request_stop(*_):
+        nonlocal stopped
+        stopped = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    launcher = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        while not stopped:
+            if hasattr(os, 'waitid') and hasattr(os, 'WNOWAIT'):
+                # Leave the group leader unreaped until after killpg, reserving its PID.
+                if os.waitid(os.P_PID, launcher.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                    break
+            elif launcher.poll() is not None:
+                break
+            readable, _, _ = select.select([sys.stdin.fileno()], [], [], .1)
+            if readable and not os.read(sys.stdin.fileno(), 1):
+                break
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(launcher.pid, signal.SIGKILL)
+        code = launcher.wait()
+    return code
 
 
 if __name__ == "__main__":
@@ -151,16 +175,6 @@ if __name__ == "__main__":
     if os.name != "nt":
         if os.getsid(0) != os.getpid():
             sys.exit("private worker bootstrap requires its own session")
-        def watch_owner():
-            os.read(sys.stdin.fileno(), 1)
-            # EOF may mean the owner died. No other process is guaranteed to escalate.
-            os.killpg(os.getpgrp(), signal.SIGKILL)
-        threading.Thread(target=watch_owner, daemon=True).start()
-    try:
-        code = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    finally:
-        if os.name != "nt":
-            # The direct launcher can exit while descendants remain in our private session.
-            os.killpg(os.getpgrp(), signal.SIGKILL)
-    sys.exit(code)
+        sys.exit(supervise_posix(sys.argv[1:]))
+    sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))

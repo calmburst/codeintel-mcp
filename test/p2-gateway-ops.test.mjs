@@ -2,7 +2,8 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -101,6 +102,7 @@ test('supervisor recovery uses its retained process and leaves an unrelated list
         $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stop-UnresponsiveOwnedGateway'},$true)
         . ([scriptblock]::Create($fn.Extent.Text))
         function Write-Log { param($Message) }
+        function Test-HttpHealth { return $script:Healthy }
         function Get-PortOwner { if (!$script:Listener.HasExited) { $script:Listener } }
         function Start-Fixture {
             $info=[System.Diagnostics.ProcessStartInfo]::new($env:FIXTURE_NODE)
@@ -115,6 +117,10 @@ test('supervisor recovery uses its retained process and leaves an unrelated list
             Stop-UnresponsiveOwnedGateway
             if ($other.HasExited -or $owned.HasExited) { throw 'unrelated process terminated' }
             $script:Listener=$owned
+            $script:Healthy=$true
+            Stop-UnresponsiveOwnedGateway
+            if ($owned.HasExited) { throw 'gateway recovered during Ollama startup was terminated' }
+            $script:Healthy=$false
             Stop-UnresponsiveOwnedGateway
             if (!$owned.HasExited -or $other.HasExited) { throw 'owned process was not recovered' }
         } finally {
@@ -230,6 +236,34 @@ test('per-port status and signed stop isolate coexisting instances and reject a 
             assert.equal(foreign.listening, true);
         } finally { await new Promise(resolve => foreign.close(resolve)); }
     } finally { await Promise.all([a.stop(), b.stop()]); }
+});
+
+test('gateway CLI detects an occupied legacy port during upgrade without signalling its recorded PID', async () => {
+    const port = await unusedPort(), project = root();
+    const home = join(project, 'home');
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), JSON.stringify({ port, pid: process.pid, project }));
+    const requests = [];
+    const old = createServer((req, res) => { requests.push(req.method); res.end(); });
+    await new Promise(resolve => old.listen(port, '127.0.0.1', resolve));
+    const cli = (cmd, selected = port) => promisify(execFile)(process.execPath, [
+        fixture('../bin/codeintel-gateway.mjs'), cmd, '--port', String(selected),
+    ], { env: { ...process.env, CODEINTEL_HOME: home, CODEINTEL_PROJECT: project }, windowsHide: true });
+    try {
+        const status = JSON.parse((await cli('status')).stdout);
+        assert.equal(status.running, null); assert.equal(status.status, 'legacy-unverified');
+        assert.equal(status.port, port);
+        assert.equal(JSON.parse((await cli('status', await unusedPort())).stdout).running, false);
+        const hook = await promisify(execFile)(process.execPath, [fixture('../bin/codeintel.mjs'), 'hook', '--quick', '--root', project],
+            { env: { ...process.env, CODEINTEL_HOME: home, CODEINTEL_GATEWAY_PORT: String(port) }, windowsHide: true });
+        assert.match(hook.stdout, /прежнего gateway\.json/);
+        assert.doesNotMatch(hook.stdout, /запущен автоматически/);
+        await assert.rejects(cli('stop'), error => error.code === 1 && /gateway\.json/.test(error.stderr));
+        await assert.rejects(cli('start'), error => error.code === 1 && /EADDRINUSE/.test(error.stderr));
+        assert.equal(old.listening, true);
+        assert.deepEqual(requests, []);
+    } finally { await new Promise(resolve => old.close(resolve)); }
+    assert.equal(JSON.parse((await cli('status')).stdout).running, false);
 });
 
 test('idle eviction waits for a non-default root call to finish', { timeout: 15_000 }, async () => {

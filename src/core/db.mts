@@ -305,11 +305,13 @@ export function applyIndexSchema(db: DatabaseSync, embedDim = 768, { fromVersion
         }
         const used = new Set(), assigned = new Map();
         const assign = (s, c) => { used.add(c.chunk_id); assigned.set(s.symbol_id, c); };
-        for (const s of symbols) {
-            const queue = s.end_line == null ? byStart.get(key(s, 'start_line')) : byRange.get(key(s, 'start_line','end_line'));
+        const claim = (s, queue: Candidate[] | undefined) => {
             while (queue?.length && used.has(queue.at(-1).chunk_id)) queue.pop();
             if (queue?.length) assign(s, queue.pop());
-        }
+        };
+        // Claim constrained ranges before flexible legacy symbols sharing the same start.
+        for (const s of symbols) if (s.end_line != null) claim(s, byRange.get(key(s, 'start_line','end_line')));
+        for (const s of symbols) if (s.end_line == null) claim(s, byStart.get(key(s, 'start_line')));
         const byEnd = new Map<string, Candidate[]>(), available = new Map<string, Candidate[]>();
         chunks.sort((a,b) => Number(b.start_line)-Number(a.start_line) || Number(a.chunk_id)-Number(b.chunk_id));
         for (const c of chunks) if (!used.has(c.chunk_id)) add(byEnd, key(c,'end_line'), c);

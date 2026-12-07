@@ -29,7 +29,7 @@ function runHook(root, extraArgs = [], extraEnv = {}) {
     return (r.stdout || '').trim();
 }
 
-test('standalone SessionStart script uses the constant-time quick hook path', () => {
+test('standalone SessionStart script uses the constant-time quick hook path', t => {
     const capture = join(HOME, 'hook-args.json');
     const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
         function global:codeintel {
@@ -40,6 +40,8 @@ test('standalone SessionStart script uses the constant-time quick hook path', ()
         & $env:CI_SESSION_HOOK
     `], { encoding: 'utf8', windowsHide: true, env: { ...process.env,
         CI_CAPTURE: capture, CI_SESSION_HOOK: SESSION_HOOK, CODEINTEL_GATEWAY_AUTOSTART: '0' } });
+    if (run.error?.code === 'ENOENT') return t.skip('PowerShell 7 (pwsh) is required to exercise SessionStart');
+    assert.equal(run.error, undefined);
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(readFileSync(capture, 'utf8')), ['hook', '--quick', '--no-gateway']);
     assert.equal(JSON.parse(run.stdout).hookSpecificOutput.additionalContext, 'fixture status');

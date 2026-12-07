@@ -1,4 +1,8 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import chokidar from 'chokidar';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
@@ -58,6 +62,28 @@ test('reconcile re-resolves imports without rewriting unchanged declarations', t
     assert.equal(db.prepare("SELECT chunk_id FROM chunks WHERE symbol_name='use'").get().chunk_id,id);
 });
 
+test('dependency-only refresh uses precisely the importer bytes observed by its SHA check', t => {
+    const {root, db, reconcile} = project({'use.ts': "import './dep'; export function use(){}"});
+    t.after(() => db.close());
+    reconcile();
+    writeFileSync(join(root, 'dep.ts'), 'export const value = 1;');
+    const file = join(root, 'use.ts');
+    const read = fs.readFileSync;
+    let reads = 0;
+    const spy = mock.method(fs, 'readFileSync', (...args) => {
+        const bytes = read(...args);
+        if (args[0] === file && ++reads === 1) writeFileSync(file, "import './other'; export function newer(){}");
+        return bytes;
+    });
+    syncBuiltinESMExports();
+    try { reconcile(); } finally { spy.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(reads, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM file_deps').get().n, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM symbols WHERE name='use'").get().n, 1);
+    reconcile();
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM file_deps').get().n, 0);
+});
+
 test('preamble retains destructuring function initializers and Python comments do not dedent functions', ()=>{
     const js='const { name } = () => 123456;';
     assert.ok(chunkFile('x.ts',js,parse('x.ts',js)).some(c=>c.content.includes('123456')));
@@ -97,6 +123,36 @@ test('editing .gitignore subscribes to newly visible descendants', {timeout: 100
     await until(join(root,'hidden/a.ts'));
 });
 
+test('ignore changes between crawl and readiness trigger another subscription', async t => {
+    const {root, cfg, db} = project({'.gitignore':'one/\n', 'one/x.ts':'', 'two/x.ts':''});
+    t.after(() => db.close());
+    const subscriptions = [];
+    const spy = mock.method(chokidar, 'watch', (_path, opts) => {
+        const handle = new EventEmitter();
+        handle.close = async () => {};
+        subscriptions.push({ handle, ignored: opts.ignored });
+        return handle;
+    });
+    let watch;
+    try {
+        watch = startWatch(root, cfg, { enqueue() {} });
+        const first = subscriptions[0];
+        first.handle.emit('ready');
+        const rules = join(root, '.gitignore');
+        writeFileSync(rules, 'two/\n');
+        first.handle.emit('change', rules);
+        const replacement = subscriptions[1];
+        const target = join(root, 'two');
+        assert.equal(replacement.ignored(target, statSync(target)), true);
+        // No second event is delivered by either subscription in this window.
+        writeFileSync(rules, '');
+        replacement.handle.emit('ready');
+        assert.equal(subscriptions.length, 3);
+        assert.equal(subscriptions[2].ignored(target, statSync(target)), false);
+        subscriptions[2].handle.emit('ready');
+    } finally { await watch?.stop(); spy.mock.restore(); }
+});
+
 test('incomplete graph is reported and later-starting chunks cannot cover a symbol', async t=>{
     const {root,cfg,db,reconcile}=project({'x.ts':'export function f(){return 1}'}); t.after(()=>db.close());
     reconcile();
@@ -114,9 +170,12 @@ test('legacy migration pairs large duplicate coordinate groups one to one', t=>{
     const chunk=db.prepare('INSERT INTO chunks(file_id,kind,symbol_name,content,chunk_hash,start_line,end_line) VALUES(?,?,?,?,?,?,?)');
     db.exec('BEGIN');
     for(let i=0;i<1000;i++){symbol.run(fid,'same','function',5,null);chunk.run(fid,'function','same','',String(i),5,7);}
+    symbol.run(fid,'mixed','function',5,null); symbol.run(fid,'mixed','function',5,7);
+    chunk.run(fid,'function','mixed','','mixed-7',5,7); chunk.run(fid,'function','mixed','','mixed-9',5,9);
     setMeta(db,'schema_version',6);db.exec('COMMIT');db.close();
     const migrated=openIndexDb(root,{embedDim:16});t.after(()=>migrated.close());
     assert.equal(migrated.prepare("SELECT COUNT(*) n FROM symbols WHERE name='same' AND end_line=7").get().n,1000);
+    assert.deepEqual(migrated.prepare("SELECT end_line FROM symbols WHERE name='mixed' ORDER BY symbol_id").all().map(row=>row.end_line), [9,7]);
 });
 
 test('three-dot range defaults its right side to HEAD, not working copy', async t=>{
@@ -152,6 +211,14 @@ test('literal backslash and a path separator stay distinct in a change pack',{sk
     const r=await changePack(root,cfg,{db});
     assert.ok(r.changedFiles.includes('x\\y.ts'));assert.ok(r.changedFiles.includes('x/y.ts'));
     assert.ok(r.changedSymbols.some(s=>s.name==='literal' && s.file==='x\\y.ts'));
+    git(root, 'add', '--', 'x/y.ts', 'x\\y.ts'); git(root, 'commit', '-qm', 'base');
+    writeFileSync(join(root, 'x\\y.ts'), 'export function committedLiteral(){}');
+    git(root, 'add', '--', 'x\\y.ts'); git(root, 'commit', '-qm', 'literal');
+    writeFileSync(join(root, 'x/y.ts'), 'export function dirtyNeighbor(){}');
+    const range = await changePack(root,cfg,{db, range:'HEAD~1..HEAD'});
+    assert.deepEqual(range.changedFiles,['x\\y.ts']);
+    assert.ok(range.changedSymbols.some(s=>s.name==='committedLiteral' && s.file==='x\\y.ts'));
+    assert.ok(!range.changedSymbols.some(s=>s.file==='x/y.ts'));
 });
 
 test('adding a symbol counts its birth but no older changes to the adjacent line', t=>{
@@ -202,6 +269,12 @@ test('clone drift preserves line order, repeated and short lines', async t=>{
     const r=await cloneFamily(root,cfg,{symbol:'anchor',threshold:.99,db});
     assert.equal(r.family[0].identical,false);
     assert.ok(r.family[0].anchorHasSiblingLacks.includes(';'));
+    const shared = Array.from({length: 12}, (_,i) => 'common(' + i + ')').join('\n');
+    db.prepare("UPDATE chunks SET content=? WHERE symbol_name='anchor'").run('moved\n' + shared + '\noldTail');
+    db.prepare("UPDATE chunks SET content=? WHERE symbol_name='sibling'").run(shared + '\nmoved\nnewTail');
+    const next = await cloneFamily(root,cfg,{symbol:'anchor',threshold:.99,db});
+    assert.deepEqual(next.family[0].anchorHasSiblingLacks,['moved','oldTail']);
+    assert.deepEqual(next.family[0].siblingHasAnchorLacks,['moved','newTail']);
 });
 
 test('verdict considers qualified candidates below the displayed cutoff',async t=>{

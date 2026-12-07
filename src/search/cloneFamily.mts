@@ -21,23 +21,29 @@ function lineDiff(anchor, sibling) {
     while (first < a.length && first < b.length && a[first] === b[first]) first++;
     let lastA = a.length, lastB = b.length;
     while (lastA > first && lastB > first && a[lastA - 1] === b[lastB - 1]) { lastA--; lastB--; }
-    const positions = new Map<string, number[]>();
-    for (let i = lastB - 1; i >= first; i--) {
-        if (!positions.has(b[i])) positions.set(b[i], []);
-        positions.get(b[i]).push(i);
+    const n = lastA - first, m = lastB - first;
+    const identical = n === 0 && m === 0;
+    const onlyAnchor: string[] = [], onlySibling: string[] = [];
+    // Bound comparison cost for unusually large declarations. Never label an uncomputed diff identical.
+    if ((n + 1) * (m + 1) > 1_000_000) return { identical, onlyAnchor, onlySibling, diffTruncated: true };
+    const width = m + 1;
+    const lcs = new Uint32Array((n + 1) * width);
+    for (let i = n - 1; i >= 0; i--) {
+        for (let j = m - 1; j >= 0; j--) {
+            const pos = i * width + j;
+            lcs[pos] = a[first + i] === b[first + j]
+                ? 1 + lcs[pos + width + 1]
+                : Math.max(lcs[pos + 1], lcs[pos + width]);
+        }
     }
-    const onlyAnchor = [], onlySibling = [];
-    let cursor = first;
-    for (let i = first; i < lastA; i++) {
-        const matches = positions.get(a[i]);
-        while (matches?.length && matches.at(-1) < cursor) matches.pop();
-        if (!matches?.length) { onlyAnchor.push(a[i]); continue; }
-        const matched = matches.pop();
-        while (cursor < matched) onlySibling.push(b[cursor++]);
-        cursor++;
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+        if (i < n && j < m && a[first + i] === b[first + j]) { i++; j++; }
+        else if (i < n && (j === m || lcs[(i + 1) * width + j] >= lcs[i * width + j + 1])) onlyAnchor.push(a[first + i++]);
+        else onlySibling.push(b[first + j++]);
     }
-    while (cursor < lastB) onlySibling.push(b[cursor++]);
-    return { onlyAnchor, onlySibling };
+    return { identical, onlyAnchor, onlySibling, diffTruncated: onlyAnchor.length > 8 || onlySibling.length > 8 };
+
 }
 
 // Найти дубль-семейство функции и расхождения. file (опц.) → якорь перечанкивается с диска (свежесть ПОСЛЕ правки).
@@ -128,7 +134,8 @@ export async function cloneFamily(root: string, cfg: CodeIntelConfig, { symbol, 
                     symbol: it.symbol,
                     loc: `${it.file}:${it.line}`,
                     sim: +sim.toFixed(4),
-                    identical: d.onlyAnchor.length === 0 && d.onlySibling.length === 0,
+                    identical: d.identical,
+                    diffTruncated: d.diffTruncated,
                     // «у тебя есть, у сиблинга нет» — кандидаты на доперенос правки в сиблинг.
                     anchorHasSiblingLacks: d.onlyAnchor.slice(0, 8),
                     siblingHasAnchorLacks: d.onlySibling.slice(0, 8),

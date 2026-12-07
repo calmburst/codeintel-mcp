@@ -122,12 +122,6 @@ function gitScope(root: string, scope, range) {
     return { scope: 'uncommitted', range: null, baseRef: 'HEAD', files: [...new Set([...snapshot.files, ...untracked])], pairs: snapshot.pairs, untracked: new Set(untracked), patch: snapshot.patch };
 }
 
-function diffPath(raw, prefix) {
-    const value = raw.trim().split('\t')[0];
-    if (value === '/dev/null') return null;
-    return value.replace(new RegExp(`^${prefix}/`), '').replace(/^"|"$/g, '').replace(/\\/g, '/');
-}
-
 function hunkRange(start, count) {
     // Нулевая сторона hunk привязывается к соседней строке: это сохраняет enclosing definition
     // при чистом добавлении/удалении внутри функции.
@@ -140,7 +134,6 @@ function changedRanges(patch, knownPairs = []) {
     const pairs = [];
     let beforePath = null;
     let afterPath = null;
-    let inHunk = false;
     let knownPairIndex = 0;
     const rememberPair = () => {
         if (!beforePath && !afterPath) return;
@@ -153,29 +146,9 @@ function changedRanges(patch, knownPairs = []) {
             const known = knownPairs[knownPairIndex++] || null;
             beforePath = known?.beforePath || null;
             afterPath = known?.afterPath || null;
-            inHunk = false;
-            continue;
-        }
-        if (!knownPairs.length && !inHunk && line.startsWith('--- ')) {
-            rememberPair();
-            beforePath = diffPath(line.slice(4), 'a');
-            afterPath = null;
-            continue;
-        }
-        if (!knownPairs.length && !inHunk && line.startsWith('+++ ')) {
-            afterPath = diffPath(line.slice(4), 'b');
-            continue;
-        }
-        if (!knownPairs.length && !inHunk && line.startsWith('rename from ')) {
-            beforePath = diffPath(line.slice('rename from '.length), '');
-            continue;
-        }
-        if (!knownPairs.length && !inHunk && line.startsWith('rename to ')) {
-            afterPath = diffPath(line.slice('rename to '.length), '');
             continue;
         }
         if (!line.startsWith('@@ ')) continue;
-        inHunk = true;
         const match = line.match(/-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?/);
         if (!match) continue;
         if (beforePath) {

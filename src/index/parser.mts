@@ -104,7 +104,7 @@ function collectSymbolsTs(sf) {
 
 // Сбор спецификаторов импорта: import/export-from, require(), dynamic import().
 function collectImportSpecifiersTs(sf) {
-    const specs = new Set();
+    const specs = new Set<string>();
     const visit = (node) => {
         if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
             specs.add(node.moduleSpecifier.text);

@@ -386,7 +386,7 @@ export function collectSymbolsPy(ast) {
 }
 
 export function collectImportsPy(ast) {
-    return [...new Set(ast.imports)];
+    return [...new Set<string>(ast.imports)];
 }
 
 function breadcrumb(rel: string, trail, sig, doc) {

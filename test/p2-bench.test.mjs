@@ -32,14 +32,18 @@ test('benchmark CLIs measure real coverage, fail on absent churn inputs and isol
     mkdirSync(join(root, 'a'), { recursive: true });
     mkdirSync(join(root, 'b'));
     const mock = join(dir, 'crg.mjs');
+    const impactFixture = join(dir, 'impact.json');
+    writeFileSync(impactFixture, JSON.stringify({ status: 'ok', impacted_files: ['a/consumer.mjs'] }));
     writeFileSync(mock, `
         import { McpServer } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/server'))};
         import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/server/stdio'))};
         import { z } from ${JSON.stringify(import.meta.resolve('zod'))};
+        import { readFileSync } from 'node:fs';
         const server = new McpServer({ name: 'bench-fixture', version: '1' });
         for (const name of ['get_minimal_context_tool', 'get_impact_radius_tool']) {
             server.registerTool(name, { inputSchema: z.object({}) }, async () => ({
-                content: [{ type: 'text', text: JSON.stringify({ files: ['a/consumer.mjs'] }) }],
+                content: [{ type: 'text', text: name === 'get_impact_radius_tool'
+                    ? readFileSync(${JSON.stringify(impactFixture)}, 'utf8') : JSON.stringify({ status: 'ok', metadata: { file: 'b/consumer.mjs' } }) }],
             }));
         }
         await server.connect(new StdioServerTransport());
@@ -60,6 +64,13 @@ test('benchmark CLIs measure real coverage, fail on absent churn inputs and isol
     assert.equal(report.radius_recall.B, 0.5);
     assert.equal(report.radius_recall.C, null);
     assert.equal(report.thresholds_18_7_cost['radius_recall(C) >= radius_recall(A)+0.10'], false);
+    writeFileSync(impactFixture, JSON.stringify({ status: 'ok', impacted_files: [], changed_files: ['a/consumer.mjs'],
+        metadata: { file: 'b/consumer.mjs', paths: ['a/consumer.mjs'] } }));
+    const empty = run('macro.mjs', ['hub.mjs']);
+    assert.equal(empty.status, 1, empty.stderr);
+    const missing = JSON.parse(readFileSync(join(root, 'debug_logs/codeintel-bench/macro-search-efficiency.json'), 'utf8'));
+    assert.equal(missing.radius_recall.B, null);
+    assert.equal(missing.thresholds_18_7_cost['radius_recall(C) >= radius_recall(A)+0.10'], false);
 
     const churn = run('churn-eval.mjs', ['missing.mjs']);
     assert.equal(churn.status, 1, churn.stderr);

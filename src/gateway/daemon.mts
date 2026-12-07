@@ -8,6 +8,7 @@
 // аргумента root в tools/call либо HTTP-заголовка X-Codeintel-Root (его проставляет per-project
 // .codex/config.toml/.mcp.json); фолбэк — root, с которым стартовал демон.
 import { createServer } from 'node:http';
+import { createConnection } from 'node:net';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname, isAbsolute, resolve } from 'node:path';
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { Server, createMcpHandler, specTypeSchemas } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { McpStdioClient } from '../structural/mcpClient.mjs';
-import { canonicalProjectRoot, findProjectRoot, globalDir, isDir } from '../core/paths.mjs';
+import { canonicalProjectRoot, findProjectRoot, globalDir, isDir, readOrdinaryFile } from '../core/paths.mjs';
 import { loadConfig, loadUserConfig } from '../core/config.mjs';
 import { trustedExecutable } from '../core/executables.mjs';
 import { authorizedBearer, serviceToken } from '../core/serviceAuth.mjs';
@@ -313,6 +314,31 @@ async function controlRequest(lock, stop: boolean) {
 
 export function verifyGatewayLock(lock) { return controlRequest(lock, false); }
 
+// A legacy daemon cannot authenticate a control request. Detect an occupied legacy
+// registration so an upgrade reports the situation without sending credentials or signals.
+async function hasLegacyListener(port: number) {
+    try {
+        const old = JSON.parse(readOrdinaryFile(join(globalDir(), 'gateway.json')));
+        if (old?.port !== port || !Number.isSafeInteger(old.pid) || old.pid <= 0) return false;
+    } catch { return false; }
+    return new Promise<boolean>(resolve => {
+        const socket = createConnection({ host: '127.0.0.1', port });
+        const finish = (connected: boolean) => { socket.destroy(); resolve(connected); };
+        socket.once('connect', () => finish(true));
+        socket.once('error', () => finish(false));
+        socket.setTimeout(1500, () => finish(false));
+    });
+}
+
+const LEGACY_GATEWAY_MESSAGE = 'Порт из прежнего gateway.json занят. Остановите прежний шлюз через его терминал или supervisor и запустите новую версию.';
+
+export async function gatewayStatus(port = gatewayPort()) {
+    const lock = readGatewayLock(port);
+    if (await verifyGatewayLock(lock)) return { running: true, lock };
+    if (await hasLegacyListener(port)) return { running: null, lock: null, status: 'legacy-unverified', port, message: LEGACY_GATEWAY_MESSAGE };
+    return { running: false, lock: null };
+}
+
 // Запуск демона. argv: [] (start) | ['status'] | ['stop']. opts (для тестов/программно):
 // { root, port, downstreams: [{name,command,args,env}], watch }.
 // opts.downstreams задаёт федерацию ДЕФОЛТНОГО root (используется тестами и обратной совместимостью).
@@ -325,14 +351,15 @@ export async function startGateway(argv: string[] = [], opts: Record<string, any
     }
     const port = gatewayPort(selectedPort);
     if (cmd === 'status') {
-        const lock = readGatewayLock(port);
-        const running = await verifyGatewayLock(lock);
-        process.stdout.write(JSON.stringify({ running, lock: running ? lock : null }, null, 2) + '\n');
+        process.stdout.write(JSON.stringify(await gatewayStatus(port), null, 2) + '\n');
         return;
     }
     if (cmd === 'stop') {
         const lock = readGatewayLock(port);
-        if (lock && !await controlRequest(lock, true)) throw new Error('gateway instance could not be verified or stopped');
+        if (!await controlRequest(lock, true)) {
+            if (await hasLegacyListener(port)) throw new Error(LEGACY_GATEWAY_MESSAGE);
+            if (lock) throw new Error('gateway instance could not be verified or stopped');
+        }
         process.stdout.write(lock ? 'gateway stop accepted\n' : 'gateway not running\n');
         return;
     }

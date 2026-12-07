@@ -62,6 +62,9 @@ function reindexUnlocked(root: string, cfg: CodeIntelConfig, { onChangedFile, fu
         });
         const knownAbs = new Set(snapshot.map((s) => s.abs));
         const existing = new Map<string, { file_id: number; path: string; sha256: string }>(db.prepare('SELECT file_id, path, sha256 FROM files').all().map((r) => [String(r.path), { file_id: Number(r.file_id), path: String(r.path), sha256: String(r.sha256) }]));
+        const mayChangePaths = snapshot.some(file => !existing.has(file.rel))
+            || [...existing.values()].some(file => !knownAbs.has(resolve(root, file.path)) && !traversalProtected(file.path));
+        const retainedImports: { fileId: number; abs: string; specs: string[] }[] = [];
         const stats = { changedFileIds: [] as number[], changedRels: [] as string[],
             scanned: 0,
             added: 0,
@@ -132,6 +135,15 @@ function reindexUnlocked(root: string, cfg: CodeIntelConfig, { onChangedFile, fu
                         changed.push({ fileId: ex.file_id, abs: s.abs, rel: s.rel, lang: s.lang, sha256: sha });
                     } else {
                         stats.unchanged++;
+                        if (mayChangePaths && langFamily(s.abs) !== 'generic') {
+                            try {
+                                retainedImports.push({ fileId: ex.file_id, abs: s.abs, specs: collectImportSpecifiers(parse(s.abs, raw)) });
+                            } catch (error) {
+                                dirtyFiles.add(s.rel);
+                                stats.parseErrors++;
+                                stats.parseErrorFiles.push({ file: s.rel, stage: 'parse', error: error.message });
+                            }
+                        }
                     }
                     continue;
                 }
@@ -172,28 +184,16 @@ function reindexUnlocked(root: string, cfg: CodeIntelConfig, { onChangedFile, fu
                 stats.removed++;
             }
 
-            const replaceDeps = (fileId: number, abs: string, parsed) => {
+            const replaceDeps = (fileId: number, abs: string, specs: string[]) => {
                 delDeps.run(fileId);
-                for (const spec of collectImportSpecifiers(parsed)) {
+                for (const spec of specs) {
                     const dst = resolveImport(abs, spec, knownAbs);
                     if (dst && dst !== abs && pathToId.has(dst)) insDep.run(fileId, pathToId.get(dst));
                 }
             };
             // A new/removed target can change resolution for a byte-identical importer.
             if (stats.added || stats.removed) {
-                const processed = new Set(changed.map(file => file.fileId));
-                for (const file of snapshot) {
-                    const fileId = pathToId.get(file.abs);
-                    if (!fileId || processed.has(fileId) || dirtyFiles.has(file.rel) || langFamily(file.abs) === 'generic') continue;
-                    try {
-                        const raw = readFileSync(file.abs, 'utf8');
-                        const parsed = parse(file.abs, raw);
-                        replaceDeps(fileId, file.abs, parsed);
-                    } catch (error) {
-                        dirtyFiles.add(file.rel);
-                        throw new Error('dependency refresh failed for ' + file.rel, { cause: error });
-                    }
-                }
+                for (const {fileId, abs, specs} of retainedImports) replaceDeps(fileId, abs, specs);
             }
             // Пасс 2: symbols + file_deps + хук чанкинга для изменённых файлов.
             for (const c of changed) {
@@ -236,7 +236,7 @@ function reindexUnlocked(root: string, cfg: CodeIntelConfig, { onChangedFile, fu
                 }
                 delSyms.run(c.fileId);
                 for (const s of collectSymbols(parsed)) insSym.run(c.fileId, s.name, s.kind, s.startLine, s.endLine);
-                replaceDeps(c.fileId, c.abs, parsed);
+                replaceDeps(c.fileId, c.abs, collectImportSpecifiers(parsed));
                 if (onChangedFile) {
                     onChangedFile({ db, fileId: c.fileId, abs: c.abs, rel: c.rel, lang: c.lang, raw, parsed });
                     dirtyFiles.delete(c.rel);

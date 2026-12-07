@@ -84,14 +84,19 @@ function includeMayMatchDescendant(patterns, rel: string) {
 export function makeIgnoredPredicate(root: string, cfg: CodeIntelConfig) {
     const matcherCache = new Map();
     const readErrorBases = new Set();
+    const observations = new Map<string, {text?: string; error?: string}>();
+    const observe = (path: string) => {
+        try { return { text: readFileSync(path, 'utf8') }; }
+        catch (error) { return { error: String(error.code || error.message) }; }
+    };
     const matcherAt = (base) => {
         if (matcherCache.has(base)) return matcherCache.get(base);
         const dir = base ? join(root, ...base.split('/')) : root;
-        const matcher = buildGitIgnore(dir, {
-            onReadError() {
-                readErrorBases.add(base);
-            },
-        });
+        const path = join(dir, '.gitignore');
+        const observation = observe(path);
+        observations.set(path, observation);
+        if (observation.error && observation.error !== 'ENOENT') readErrorBases.add(base);
+        const matcher = observation.text === undefined ? null : ignore().add(observation.text);
         matcherCache.set(base, matcher);
         return matcher;
     };
@@ -99,7 +104,7 @@ export function makeIgnoredPredicate(root: string, cfg: CodeIntelConfig) {
     const includeIg = cfg.include?.length ? ignore().add(cfg.include) : null;
     const excludeIg = cfg.exclude?.length ? ignore().add(cfg.exclude) : null;
     const blackset = blacklistSet(cfg);
-    return (abs, stats) => {
+    const predicate = (abs, stats) => {
         if (abs === root) return false;
         const rel = toPosixRel(root, abs);
         if (!rel) return false;
@@ -126,6 +131,16 @@ export function makeIgnoredPredicate(root: string, cfg: CodeIntelConfig) {
         if (ignoredByGitStack(gitStack, rel) && !ignores(includeIg, rel)) return true;
         return false;
     };
+    // After Chokidar is ready all subscriptions are live. Verify the rule snapshots used
+    // during its crawl, including previously absent or unreadable files.
+    predicate.rulesCurrent = () => {
+        for (const [path, before] of observations) {
+            const after = observe(path);
+            if (before.text !== after.text || before.error !== after.error) return false;
+        }
+        return true;
+    };
+    return predicate;
 }
 
 // Перечислить файлы под фильтром. Возвращает совместимый Array<{abs,rel,lang,size,mtimeMs}>

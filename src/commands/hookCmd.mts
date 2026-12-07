@@ -9,7 +9,7 @@ import { getMeta, openDb, projectInitialized } from '../core/db.mjs';
 import { indexDbPath } from '../core/paths.mjs';
 import { indexStatus } from '../core/index.mjs';
 import { statusSummary } from '../checks/cache.mjs';
-import { readGatewayLock, verifyGatewayLock } from '../gateway/daemon.mjs';
+import { gatewayStatus } from '../gateway/daemon.mjs';
 
 const BIN_DIR = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), 'bin');
 
@@ -99,9 +99,9 @@ export function registerHookCommands(define) {
             }
             // Шлюз-демон: проверка живости + авто-старт (§7.1a/§15).
             if (!opts['no-gateway']) {
-                const lock = readGatewayLock();
-                const alive = await verifyGatewayLock(lock);
-                if (alive) lines.push(`[codeintel] шлюз-демон жив на :${lock.port} (единая точка федерации утилита+serena+CRG).`);
+                const status = await gatewayStatus();
+                if (status.running) lines.push(`[codeintel] шлюз-демон жив на :${status.lock.port} (единая точка федерации утилита+serena+CRG).`);
+                else if (status.status === 'legacy-unverified') lines.push(`[codeintel] ${status.message}`);
                 else {
                     autoStartGateway(root);
                     lines.push('[codeintel] шлюз-демон не обнаружен — запущен автоматически (federation, тёплое состояние singleton).');

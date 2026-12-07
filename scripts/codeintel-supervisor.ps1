@@ -121,6 +121,7 @@ function Start-OllamaIfNeeded {
 function Stop-UnresponsiveOwnedGateway {
     $process = $script:OwnedGateway
     if (-not $process -or $process.HasExited) { return }
+    if (Test-HttpHealth) { return }
     $listener = Get-PortOwner
     if (-not $listener -or $listener.Id -ne $process.Id -or $listener.StartTime -ne $process.StartTime) { return }
     try {

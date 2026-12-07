@@ -21,7 +21,7 @@ class ProcessTreeTest(unittest.TestCase):
             marker = Path(d) / 'port'
             tree = OwnedProcess([sys.executable, '-c', launcher, worker, str(marker)], os.environ.copy())
             try:
-                tree.process.wait(timeout=5)
+                self.assertEqual(tree.process.wait(timeout=5), 0)
                 port = int(marker.read_text())
                 tree.process.stdin.close()
                 deadline = time.monotonic() + 2
@@ -36,6 +36,14 @@ class ProcessTreeTest(unittest.TestCase):
                         time.sleep(.025)
             finally:
                 tree.close()
+
+    @unittest.skipIf(os.name == "nt", "POSIX launcher supervisor")
+    def test_launcher_failure_preserves_its_exit_status(self):
+        tree = OwnedProcess([sys.executable, "-c", "raise SystemExit(17)"], os.environ.copy())
+        try:
+            self.assertEqual(tree.process.wait(timeout=5), 17)
+        finally:
+            tree.close()
 
     @unittest.skipIf(os.name == "nt", "Windows uses kill-on-close Job objects")
     def test_owner_eof_stops_the_whole_private_session(self):

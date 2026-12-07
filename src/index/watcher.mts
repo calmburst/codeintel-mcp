@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import type { CodeIntelConfig } from '../core/config.mjs';
 // Не-git watcher на chokidar (§9.3): фильтр по полному пути (не привязан к git-статусу).
 // События складываются в idle-планировщик; один снимок content-hash на прогон обслуживает
@@ -38,36 +38,53 @@ export function startWatch(root: string, cfg: CodeIntelConfig, { onChangedFile, 
         });
         return done;
     };
+    type Watcher = ReturnType<typeof chokidar.watch>;
+    let active: Watcher | null = null, warming: Watcher | null = null;
+    let revision = 0;
     const subscribe = () => {
+        const version = revision;
+        const ignored = makeIgnoredPredicate(root, cfg);
         const handle = chokidar.watch(root, {
-            ignored: makeIgnoredPredicate(root, cfg),
+            ignored,
             followSymlinks: false,
             ignoreInitial: true,
             persistent: true,
             awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
         });
+        warming = handle;
         const notify = (p: string) => {
-            if (stopped || watcher !== handle) return;
+            if (stopped || (handle !== active && handle !== warming)) return;
             if (basename(p) === '.gitignore') {
-                // A fresh crawl also establishes watches in newly included subdirectories.
-                watcher = subscribe();
-                watcher.once('ready', () => { if (!stopped) scheduler.notify(p); });
-                void close(handle);
+                revision++;
+                if (!warming) subscribe();
             }
             scheduler.notify(p);
         };
         handle.on('add', notify).on('change', notify).on('unlink', notify);
         handle.on('error', error => log.warn('watcher error', String(error)));
-        return handle;
+        handle.once('ready', () => {
+            if (stopped || handle !== warming) return;
+            const old = active;
+            active = handle;
+            warming = null;
+            if (old) void close(old);
+            // Reconcile edits in the handover window, even if a newly subscribed
+            // directory changed before its own watch had been installed.
+            if (version !== revision || !ignored.rulesCurrent()) {
+                revision++;
+                subscribe();
+            }
+            if (revision) scheduler.notify(join(root, '.gitignore'));
+        });
     };
-    let watcher = subscribe();
+    subscribe();
     log.info('watch запущен', root);
     return {
         scheduler,
         async stop() {
             stopped = true;
             scheduler.stop();
-            await Promise.all([...closing, close(watcher)]);
+            await Promise.all([...closing, ...[active, warming].filter(Boolean).map(close)]);
         },
     };
 }

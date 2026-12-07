@@ -29,7 +29,9 @@ function observed(paths) {
     if (!Array.isArray(paths) || !paths.length) return null;
     const files = new Set();
     for (const path of paths) {
+        if (typeof path !== 'string' || !path) return null;
         const rel = normalize(path);
+        if (path === basename(path) && byBasename.get(path) === null) return null;
         if (known.has(rel)) files.add(rel);
         else if (rel === basename(rel) && byBasename.get(rel)) files.add(byBasename.get(rel));
         else return null;
@@ -43,28 +45,12 @@ const dependents = db.prepare(`WITH RECURSIVE reach(id) AS (
     UNION SELECT src_file_id FROM file_deps JOIN reach ON dst_file_id=reach.id
 ) SELECT path FROM files JOIN reach ON file_id=reach.id WHERE path<>?`);
 
-function pathsInReply(value) {
-    const paths = [];
-    function visit(node) {
-        if (Array.isArray(node)) { node.forEach(visit); return; }
-        if (!node || typeof node !== 'object') return;
-        for (const [key, item] of Object.entries(node)) {
-            if (['path', 'file', 'file_path'].includes(key) && typeof item === 'string') paths.push(item);
-            else if (['files', 'impacted_files', 'affected_files'].includes(key) && Array.isArray(item)) {
-                for (const child of item) typeof child === 'string' ? paths.push(child) : visit(child);
-            } else visit(item);
-        }
-    }
-    visit(value);
-    return observed(paths);
-}
-
 async function crgReply(crg, name, args) {
     try {
         const { text } = await crg.mcp.callTool(name, args);
-        return { bytes: Buffer.byteLength(text), files: pathsInReply(JSON.parse(text)) };
+        return { bytes: Buffer.byteLength(text), data: JSON.parse(text) };
     } catch (error) {
-        return { bytes: Buffer.byteLength(String(error.message)), files: null };
+        return { bytes: Buffer.byteLength(String(error.message)), data: null };
     }
 }
 const baseNoExt = (f) => basename(f).replace(/\.(?:[cm]?[jt]s|[jt]sx)$/i, '');
@@ -100,10 +86,12 @@ async function run() {
             }
             const A = { calls: 1 + readCap, bytes: g.bytes + aRead, found: g.measured ? new Set(g.files) : null };
 
-            const context = await crgReply(crg, 'get_minimal_context_tool', { entity: baseNoExt(hub), repo_root: root });
-            const impact = await crgReply(crg, 'get_impact_radius_tool', { changed_files: [hub], repo_root: root });
+            const context = await crgReply(crg, 'get_minimal_context_tool', { task: 'find consumers', changed_files: [hub], repo_root: root });
+            const impact = await crgReply(crg, 'get_impact_radius_tool', { changed_files: [hub], repo_root: root, detail_level: 'standard' });
+            // Only the impact tool's documented result list measures radius. Metadata, changed
+            // inputs, summaries and suggestions from either response aren't observed consumers.
             const B = { calls: 2, bytes: context.bytes + impact.bytes,
-                found: context.files && impact.files ? new Set([...context.files, ...impact.files]) : null };
+                found: context.data?.status === 'ok' && impact.data?.status === 'ok' ? observed(impact.data.impacted_files) : null };
 
             const sRes = await search(root, cfg, { query: `consumers and call sites of ${baseNoExt(hub)} module`, k: 8, db }).catch(() => null);
             const compact = sRes?.results.map(r => `${r.symbol} ${r.file}:${r.line}`).join('\n') ?? '';
