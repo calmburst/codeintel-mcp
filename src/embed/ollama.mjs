@@ -1,4 +1,4 @@
-// Клиент Ollama для эмбеддингов nomic-embed-code (дефолтный провайдер §10.3).
+// Клиент Ollama для профилей с ключом провайдера nomic.
 // Официальный GGUF nomic-ai/nomic-embed-code-GGUF (R1/R2) — модель указывается в конфиге (cfg.ollamaModel).
 import { CodeIntelError, ErrorCode } from '../core/log.mjs';
 

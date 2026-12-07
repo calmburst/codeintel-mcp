@@ -10,9 +10,13 @@ import { startJob, waitForJob } from '../checks/jobManager.mjs';
 import { serveLocalEmbeddings } from '../embed/serve.mjs';
 
 export function registerSearchCommands(define) {
+    define('embed_setup', {
+        describe: 'скачать проверенные веса и CPU runtime, запустить локальный сервис и проверить готовность',
+        run: async ({ root, cfg }) => (await import('../embed/setup.mjs')).setupEmbeddings(root, cfg),
+    });
     define('embed_serve', {
         describe: 'запустить локальный HTTP-сервис эмбеддингов с профилем CPU/CUDA из config.json',
-        run: ({ root, cfg }) => serveLocalEmbeddings(root, cfg),
+        run: ({ root, cfg, opts }) => serveLocalEmbeddings(root, cfg, { managedRuntime: !!opts['managed-runtime'] }),
     });
     define('search', {
         describe: 'гибридный поиск vector+BM25 (RRF, §10.4); до embed-прогона — режим bm25-only',

@@ -14,7 +14,7 @@ export function registerCoreCommands(define) {
         run: ({ root, cfg, opts }) => withResourcesSync([rootWriteResource(root)], () => {
                 ensureProjectDir(root);
                 const already = projectInitialized(root);
-                const db = openIndexDb(root, { create: true, embedDim: cfg.embedDim });
+                const db = openIndexDb(root, { create: true, embedDim: cfg.embedDim, embedder: cfg.embedder });
                 const files = db.prepare('SELECT COUNT(*) c FROM files').get().c;
                 db.close();
                 // Проектный конфиг-заготовка (не перезаписываем существующий).

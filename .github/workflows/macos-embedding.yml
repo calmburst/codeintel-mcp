@@ -1,0 +1,30 @@
+name: macOS embedding setup
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - name: Install the pinned model and search a new project
+        run: |
+          export CODEINTEL_HOME="$RUNNER_TEMP/codeintel-home"
+          project="$RUNNER_TEMP/codeintel-project"
+          mkdir "$project"
+          echo 'export function hashParts(value) { return value.length }' > "$project/helpers.mjs"
+          node bin/codeintel.mjs embed_setup --root "$project" --json
+          node bin/codeintel.mjs init --root "$project" --json
+          node bin/codeintel.mjs reindex --root "$project" --no-checks --json
+          node bin/codeintel.mjs search hashParts --root "$project" --json > "$RUNNER_TEMP/result.json"
+          node -e 'const r=require(process.argv[1]); if(r.mode!=="hybrid" || r.results[0]?.symbol!=="hashParts") process.exit(1)' "$RUNNER_TEMP/result.json"
+          node bin/codeintel.mjs embed_setup --root "$project" --json > "$RUNNER_TEMP/reused.json"
+          node -e 'if(!require(process.argv[1]).reused) process.exit(1)' "$RUNNER_TEMP/reused.json"

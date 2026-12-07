@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { managedAssets } from './assets.mjs';
+import { unpackManagedRuntime } from './setup.mjs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { CodeIntelError, ErrorCode } from '../core/log.mjs';
@@ -9,9 +11,23 @@ import { globalDir } from '../core/paths.mjs';
 import { serviceToken } from '../core/serviceAuth.mjs';
 import { getTrustedSearchPath, trustedExecutable } from '../core/executables.mjs';
 
-export async function serveLocalEmbeddings(root, cfg) {
+export async function serveLocalEmbeddings(root, cfg, { managedRuntime = false } = {}) {
     if (cfg.embedder !== 'local') throw new CodeIntelError(ErrorCode.BAD_ARGS, 'embed_serve requires embedder="local"');
     const options = localProfile(cfg.localEmbedding);
+    const assets = managedAssets();
+    const useArchive = options.device === 'cpu' && options.llamaServer === 'llama-server'
+        && (managedRuntime || options.modelPath === assets.model || (assets.archive && existsSync(join(assets.cache, assets.archive))));
+    if (useArchive && (!assets.archive || !existsSync(join(assets.cache, assets.archive)))) {
+        throw new Error('Отсутствует проверенный CPU runtime. Выполните codeintel embed_setup.');
+    }
+    const managed = useArchive ? await unpackManagedRuntime(root, assets) : null;
+    try {
+        if (managed) options.llamaServer = managed.server;
+        return await runService(root, cfg, options);
+    } finally { managed?.close(); }
+}
+
+async function runService(root, cfg, options) {
     for (const field of ['modelPath', 'python', options.device === 'cpu' ? 'llamaServer' : 'worker']) {
         if (typeof options[field] !== 'string' || !options[field].trim()) {
             throw new CodeIntelError(ErrorCode.BAD_ARGS, `localEmbedding.${field} is required by embed_serve`);

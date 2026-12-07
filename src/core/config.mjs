@@ -1,17 +1,18 @@
 // Слой конфигурации: дефолты ← глобальный config.json ← config.json состояния проекта.
 import { existsSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { isAbsolute } from 'node:path';
-import { canonicalProjectRoot, findProjectRoot, globalConfigPath, projectConfigPath, readOrdinaryFile } from './paths.mjs';
+import { canonicalProjectRoot, findProjectRoot, globalConfigPath, indexDbPath, projectConfigPath, readOrdinaryFile } from './paths.mjs';
+import { managedAssets } from '../embed/assets.mjs';
 import { log } from './log.mjs';
 import { localDefaults, localProfile } from '../embed/local.mjs';
 
 // Зафиксированные дефолты §4.2/§16.2 M0.
 export const DEFAULTS = {
     roots: null, // без явного списка catalog_scan использует переданный root
-    embedder: 'nomic', // ключ провайдера = ollamaEmbedder (любая модель Ollama); префикс search_query/document лишь для /nomic/
-    // Сохраняет совместимость с индексами, построенными через Ollama на Qwen3 0.6B.
-    embedderVersion: 'qwen3-embedding-0.6b:1024',
-    embedDim: 1024,
+    embedder: 'local',
+    embedderVersion: localProfile(localDefaults).space,
+    embedDim: 768,
     ollamaUrl: 'http://127.0.0.1:11434',
     ollamaModel: 'qwen3-embedding:0.6b',
     localEmbedding: localDefaults,
@@ -219,7 +220,30 @@ function safeOllamaEndpoint(url) {
 export function loadConfig(root = findProjectRoot()) {
     const global = loadUserConfig();
     const project = readJsonIfExists(projectConfigPath(root), true) || {};
-    const trusted = merge(DEFAULTS, global);
+    const explicit = project.embedder ?? global.embedder;
+    let stored, storedDim;
+    if (!explicit || (explicit === 'hash' && !global.embedDim && !project.embedDim)) {
+        const path = indexDbPath(root);
+        if (existsSync(path)) {
+            const db = new DatabaseSync(path, { readOnly: true });
+            try {
+                stored = 'nomic'; // Pre-Gemma indexes with no recorded provider.
+                if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='meta' AND type='table'").get()) {
+                    const meta = db.prepare('SELECT value FROM meta WHERE key=?');
+                    const name = meta.get('initial_embedder')?.value;
+                    if (['local', 'hash', 'nomic'].includes(name)) stored = name;
+                    storedDim = Number(meta.get('embed_dim')?.value);
+                }
+            } finally { db.close(); }
+        }
+    }
+    const legacyOptions = [global, project].some(settings => settings.ollamaModel || settings.ollamaUrl || settings.embedderVersion || settings.embedDim);
+    const provider = explicit ?? stored ?? (legacyOptions ? 'nomic' : 'local');
+    const defaults = provider !== 'local'
+        ? { ...DEFAULTS, embedder: 'nomic', embedDim: 1024, embedderVersion: 'qwen3-embedding-0.6b:1024' } : DEFAULTS;
+    const trusted = merge(defaults, global);
+    if (!explicit) trusted.embedder = provider;
+    if (provider === 'hash' && storedDim > 0 && !global.embedDim && !project.embedDim) trusted.embedDim = storedDim;
     const key = canonicalProjectRoot(root).rootKey;
     const trustedProject = Array.isArray(global.trustedProjects)
         && global.trustedProjects.some(path => typeof path === 'string' && isAbsolute(path) && canonicalProjectRoot(path).rootKey === key);
@@ -245,6 +269,9 @@ export function loadConfig(root = findProjectRoot()) {
     cfg.runtimeTrust = { trustedProject, localUrl: trusted.localEmbedding?.url ?? localDefaults.url };
     cfg.roots = trusted.roots ?? [root];
     if (cfg.embedder === 'local') {
+        const assets = managedAssets();
+        cfg.localEmbedding = { ...cfg.localEmbedding };
+        if (cfg.localEmbedding.model === 'embeddinggemma-2' && !cfg.localEmbedding.modelPath) cfg.localEmbedding.modelPath = assets.model;
         const profile = localProfile(cfg.localEmbedding);
         cfg.embedDim = profile.dim;
         cfg.embedderVersion = profile.space;

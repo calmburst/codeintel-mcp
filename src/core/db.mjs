@@ -125,11 +125,11 @@ function indexSchemaVersion(db, fallback = 0) {
 }
 
 // Создать/открыть per-project index.db с применённой схемой §8.2.
-export function openIndexDb(root, { create = false, embedDim = 768 } = {}) {
-    return withProjectState(() => openProjectIndexDb(root, create, embedDim));
+export function openIndexDb(root, { create = false, embedDim = 768, embedder } = {}) {
+    return withProjectState(() => openProjectIndexDb(root, create, embedDim, embedder));
 }
 
-function openProjectIndexDb(root, create, embedDim) {
+function openProjectIndexDb(root, create, embedDim, embedder) {
     const { path, rootKey } = indexLocation(root);
     const checkState = (sidecars) => {
         const current = indexLocation(root);
@@ -164,6 +164,9 @@ function openProjectIndexDb(root, create, embedDim) {
             const activeSidecars = checkState();
             checkOwner(db);
             applyIndexSchema(db, embedDim, { fromVersion: version });
+            if (!present && version === 0 && getMeta(db, 'initial_embedder') === null) {
+                setMeta(db, 'initial_embedder', embedder ?? (embedDim === 768 ? 'local' : 'nomic'));
+            }
             if (create && getMeta(db, 'source_root') === null) setMeta(db, 'source_root', rootKey);
             checkState(activeSidecars);
             db.exec('COMMIT');
