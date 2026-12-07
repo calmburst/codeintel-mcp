@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import * as sqliteVec from 'sqlite-vec';
-import { catalogSchemaSql, indexSchemaSql, SCHEMA_VERSION } from './schema.mjs';
+import { catalogSchemaSql, indexSchemaSql, vectorSchemaSql, SCHEMA_VERSION } from './schema.mjs';
 import { expandForFts } from './ftsText.mjs';
 import { catalogDbPath, indexDbPath, indexLocation, projectDir, withProjectState } from './paths.mjs';
 import { CodeIntelError, ErrorCode, log } from './log.mjs';
@@ -195,6 +195,18 @@ export function applyIndexSchema(db: DatabaseSync, embedDim = 768, { fromVersion
         fromVersion = indexSchemaVersion(db, fromVersion);
 
         db.exec(indexSchemaSql(embedDim));
+        if (fromVersion < 10) {
+            const ddl = String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='vec_chunks'").get().sql);
+            if (!/distance_metric\s*=\s*cosine/i.test(ddl)) {
+                const dim = Number(/embedding\s+float\s*\[\s*(\d+)\s*\]/i.exec(ddl)?.[1]);
+                const replacement = vectorSchemaSql(dim);
+                db.exec('CREATE TEMP TABLE ci_vec_backup AS SELECT chunk_id, embedding FROM vec_chunks');
+                db.exec('DROP TABLE vec_chunks');
+                db.exec(replacement);
+                db.exec('INSERT INTO vec_chunks(chunk_id,embedding) SELECT chunk_id,embedding FROM temp.ci_vec_backup');
+                db.exec('DROP TABLE temp.ci_vec_backup');
+            }
+        }
         const columns = new Set(db.prepare('PRAGMA table_info(chunks)').all().map((row) => row.name));
         if (!columns.has('parent_chunk_id')) {
             db.exec('ALTER TABLE chunks ADD COLUMN parent_chunk_id INTEGER REFERENCES chunks(chunk_id) ON DELETE CASCADE');

@@ -509,7 +509,7 @@ export function tryAcquireResource(resource, ownerId: string, { pid = process.pi
     try {
         return tx(db, () => {
             const row = db.prepare('SELECT * FROM resource_leases WHERE resource=?').get(resource);
-            if (row && row.owner_id !== ownerId && row.lease_until > now && pidAlive(row.pid)) return false;
+            if (row && row.owner_id !== ownerId && pidAlive(row.pid)) return false;
             db.prepare(`INSERT INTO resource_leases(resource,owner_id,pid,acquired_at,lease_until) VALUES(?,?,?,?,?)
                 ON CONFLICT(resource) DO UPDATE SET owner_id=excluded.owner_id,pid=excluded.pid,
                 acquired_at=excluded.acquired_at,lease_until=excluded.lease_until`).run(

@@ -71,7 +71,7 @@ test('schema migration пересобирает legacy FTS из chunks с v8 exp
 
     db = openIndexDb(root, { embedDim: cfg.embedDim });
     try {
-        assert.equal(Number(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value), 9);
+        assert.equal(Number(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value), 10);
         assert.equal(db.prepare('SELECT content FROM fts_chunks WHERE rowid=?').get(source.chunk_id).content, expandForFts(source.content));
     } finally {
         db.close();

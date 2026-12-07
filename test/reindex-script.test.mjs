@@ -23,10 +23,9 @@ test('startup-reindex не пишет success marker после частичны
 });
 
 test('startup-reindex атомарно владеет lock и не удаляет чужой', () => {
-    assert.match(script, /\[System\.IO\.FileMode\]::CreateNew/);
-    assert.match(script, /\$script:OwnsReindexLock\s*=\s*\$true/);
-    assert.match(script, /if \(\$script:OwnsReindexLock -and \(Test-Path -LiteralPath \$LockFile\)\)/);
-    assert.match(script, /if \(\[string\]\$owner -eq \[string\]\$PID\)/);
+    assert.match(script, /Open-CodeIntelReindexLock \$LockFile/);
+    assert.match(script, /\$script:ReindexLock\.Dispose\(\)/);
+    assert.doesNotMatch(script, /Remove-Item -LiteralPath \$LockFile/);
 });
 
 test('ошибка записи lock/success marker завершает startup-reindex ошибкой', () => {

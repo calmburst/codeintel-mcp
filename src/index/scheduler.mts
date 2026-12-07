@@ -1,3 +1,4 @@
+import { log } from '../core/log.mjs';
 // Idle-watermark планировщик (§9.2). Гасит и одиночную правку, и bulk-шторм одним контрактом:
 // пересборка стартует только после периода тишины ~3с; накопленное множество путей идёт одним батчем;
 // не более одного прогона на репозиторий; новое событие во время ожидания перезапускает таймер.
@@ -8,7 +9,8 @@ export class IdleScheduler {
     timer: NodeJS.Timeout | null;
     running: boolean;
     runs: number;
-    _idleResolvers: Array<() => void>;
+    failure: Error | null = null;
+    _idleResolvers: Array<{ resolve: () => void; reject: (error: Error) => void }>;
 
     constructor({ watermarkMs = 3000, run }: { watermarkMs?: number; run: (paths: string[]) => Promise<void> | void }) {
         this.watermarkMs = watermarkMs;
@@ -22,6 +24,7 @@ export class IdleScheduler {
 
     // Зарегистрировать изменённый путь и (пере)взвести watermark-таймер.
     notify(path: string) {
+        this.failure = null;
         if (path) this.pending.add(path);
         this._arm();
     }
@@ -49,9 +52,15 @@ export class IdleScheduler {
         this.runs++;
         try {
             await this.run(batch);
+            this.failure = null;
+        } catch (error) {
+            this.failure = error instanceof Error ? error : new Error(String(error));
+            log.warn('idle reindex failed', this.failure.message);
+            for (const path of batch) this.pending.add(path);
+            this._signalIdle();
         } finally {
             this.running = false;
-            if (this.pending.size > 0) this._arm();
+            if (this.pending.size > 0 && !this.failure) this._arm();
             else this._signalIdle();
         }
     }
@@ -59,13 +68,14 @@ export class IdleScheduler {
     _signalIdle() {
         const r = this._idleResolvers;
         this._idleResolvers = [];
-        for (const res of r) res();
+        for (const waiter of r) { if (this.failure) waiter.reject(this.failure); else waiter.resolve(); }
     }
 
     // Дождаться, пока очередь опустеет и прогоны завершатся (для тестов).
     waitIdle() {
+        if (this.failure) return Promise.reject(this.failure);
         if (!this.running && this.pending.size === 0 && !this.timer) return Promise.resolve();
-        return new Promise<void>((res) => this._idleResolvers.push(res));
+        return new Promise<void>((resolve, reject) => this._idleResolvers.push({ resolve, reject }));
     }
 
     stop() {

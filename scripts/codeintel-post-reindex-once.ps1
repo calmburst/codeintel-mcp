@@ -6,6 +6,7 @@ param(
     [int]$TimeoutMinutes = 240
 )
 
+. (Join-Path $PSScriptRoot 'codeintel-path-boundary.ps1')
 $ErrorActionPreference = 'Continue'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -37,10 +38,10 @@ try {
     Write-Log "waiting for reindex lock: $LockFile"
     $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
     while ((Get-Date) -lt $deadline) {
-        if (-not (Test-Path -LiteralPath $LockFile)) { break }
+        if (-not (Test-CodeIntelReindexLocked $LockFile)) { break }
         Start-Sleep -Seconds 15
     }
-    if (Test-Path -LiteralPath $LockFile) { throw "timeout waiting for $LockFile" }
+    if (Test-CodeIntelReindexLocked $LockFile) { throw "timeout waiting for $LockFile" }
 
     if ($CleanupRoot -and (Test-Path -LiteralPath $CleanupRoot -PathType Container)) {
         Write-Log "cleanup reindex start: $CleanupRoot"

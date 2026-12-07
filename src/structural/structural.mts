@@ -1,13 +1,14 @@
 import type { CodeIntelConfig } from '../core/config.mjs';
 // Фасад структурного слоя (§11.2): маршрутизация «точечная операция над символом → serena,
 // широкая структура → CRG». Локальный индекс символов — быстрый definition-lookup без serena (§8.2).
-import { relative } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { isAbsolute, resolve, relative } from 'node:path';
 import { openIndexDb, openDb } from '../core/db.mjs';
 import { crgDbPath } from '../core/paths.mjs';
 import * as crg from './crg.mjs';
 
 function posix(path = '') {
-    return String(path).replace(/\\/g, '/').replace(/^\.\//, '');
+    return (process.platform === 'win32' ? String(path).replace(/\\/g, '/') : String(path)).replace(/^\.\//, '');
 }
 
 // Стабильная идентичность определения внутри снимка индекса. Имя само по себе не уникально:
@@ -55,18 +56,17 @@ export function localSymbolDefs(root: string, cfg: CodeIntelConfig, name, opts: 
 }
 
 function graphPath(root: string, path: string) {
-    const normalized = posix(path);
-    const rootNorm = posix(root).replace(/\/$/, '').toLowerCase();
-    if (normalized.toLowerCase().startsWith(rootNorm + '/')) return normalized.slice(rootNorm.length + 1);
-    // path.relative корректно обрабатывает Windows absolute path, когда код выполняется на Windows.
-    const rel = posix(relative(root, path));
-    return rel && !rel.startsWith('../') ? rel : normalized;
+    if (!isAbsolute(path)) return posix(path);
+    return posix(relative(root, path));
 }
 
-function sameGraphFile(root: string, actual, expected) {
-    const a = graphPath(root, actual).toLowerCase();
-    const e = posix(expected).toLowerCase();
-    return a === e || a.endsWith('/' + e);
+function sameGraphFile(root: string, actual: string, expected: string) {
+    const a = resolve(root, actual);
+    const b = resolve(root, expected);
+    if (a === b) return true;
+    if (process.platform !== 'win32') return false;
+    try { return realpathSync.native(a) === realpathSync.native(b); }
+    catch { return false; }
 }
 
 // Точный read-only обход CRG для одного определения. crg.callers(name) намеренно остаётся
@@ -81,7 +81,7 @@ function scopedEdges(root: string, refInput, direction) {
         let seeds = db
             .prepare('SELECT qualified_name,file_path,kind,name,line_start FROM nodes WHERE name=?')
             .all(ref.name)
-            .filter((node) => (!ref.file || sameGraphFile(root, node.file_path, ref.file)) && (!ref.kind || String(node.kind || '').toLowerCase() === ref.kind.toLowerCase()));
+            .filter((node) => (!ref.file || sameGraphFile(root, String(node.file_path), ref.file)) && (!ref.kind || String(node.kind || '').toLowerCase() === ref.kind.toLowerCase()));
         if (ref.line && seeds.length > 1) {
             const bestDistance = Math.min(...seeds.map((node) => Math.abs(Number(node.line_start || 0) - ref.line)));
             seeds = seeds.filter((node) => Math.abs(Number(node.line_start || 0) - ref.line) === bestDistance);
@@ -90,7 +90,7 @@ function scopedEdges(root: string, refInput, direction) {
             return { symbol: ref.name, identity: ref, resolved: false, count: 0, [key]: [], note: 'qualified symbol отсутствует в текущем CRG snapshot' };
         }
         const seedQn = new Set(seeds.map((node) => node.qualified_name));
-        const placeholders = seeds.map(() => '?').join(',');
+        const placeholders = [...seedQn].map(() => '?').join(',');
         const edgeColumn = direction === 'callers' ? 'target_qualified' : 'source_qualified';
         const edgeRows = db
             .prepare(`SELECT source_qualified,target_qualified FROM edges WHERE kind='CALLS' AND ${edgeColumn} IN (${placeholders})`)

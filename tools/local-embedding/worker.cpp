@@ -151,6 +151,7 @@ static int run(int argc, char **argv) {
     partition.watch_launches();
     partition.leave();
     gate.stream_setup = &partition;
+    bool warmup = true;
     const auto *vocab = llama_model_get_vocab(model);
     std::vector<llama_token> ids(limit);
     std::vector<float> output(dimension);
@@ -188,7 +189,7 @@ static int run(int argc, char **argv) {
                 throw std::runtime_error("invalid token batch");
             }
         }
-        gate.nodes_per_group = gate.stream_setup ? 1
+        gate.nodes_per_group = warmup ? 1
                                : n > 1000        ? 24
                                : n > 640         ? 45
                                : n > 320         ? 80
@@ -208,7 +209,7 @@ static int run(int argc, char **argv) {
         if (!gate.groups)
             throw std::runtime_error("scheduler did not call the time gate");
         partition.verify(before);
-        gate.stream_setup = nullptr;
+        warmup = false;
         const float *vec = llama_get_embeddings_seq(ctx, 0);
         if (!vec)
             throw std::runtime_error("pooled vector missing");

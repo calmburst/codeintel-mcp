@@ -43,20 +43,13 @@ export function ensureCoverageTable(db) {
 function parseV8Coverage(covDir, root: string, testRel) {
     const test = resolveProjectPath(root, testRel, { missing: true });
     const covered = new Set<string>();
-    let files;
-    try {
-        files = readdirSync(covDir).filter((f) => f.startsWith('coverage') && f.endsWith('.json'));
-    } catch {
-        return [];
-    }
+    const files = readdirSync(covDir).filter(f => f.startsWith('coverage') && f.endsWith('.json'));
+    if (!files.length) throw new Error('V8 coverage report missing');
     for (const f of files) {
-        let data;
-        try {
-            data = JSON.parse(readProjectFile(covDir, f));
-        } catch {
-            continue;
-        }
-        for (const r of data.result || []) {
+        const data = JSON.parse(readProjectFile(covDir, f));
+        if (!Array.isArray(data?.result) || !data.result.length) throw new Error('invalid V8 coverage report');
+        for (const r of data.result) {
+            if (typeof r?.url !== 'string' || !Array.isArray(r.functions)) throw new Error('invalid V8 script coverage');
             if (!r.url || !r.url.startsWith('file:')) continue;
             let target;
             try {
@@ -159,8 +152,9 @@ export function buildCoverageMatrix(db, root: string, testFiles, { timeoutMs = 1
                     log.warn('coverage', tf, diagnostic.error || `exit ${diagnostic.status ?? diagnostic.signal ?? 'unknown'}`);
                     continue;
                 }
-                const covered = parseV8Coverage(covDir, root, tf);
+                let covered;
                 try {
+                    covered = parseV8Coverage(covDir, root, tf);
                     db.exec('BEGIN');
                     del.run(tf);
                     const updatedAt = Date.now();

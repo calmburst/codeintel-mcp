@@ -35,13 +35,13 @@ function Get-GitDir {
     return [string](Invoke-Git -WorkingDirectory $Path -Arguments @('rev-parse', '--absolute-git-dir') | Select-Object -First 1)
 }
 
-New-Item -ItemType Directory -Force -Path $FixtureRoot | Out-Null
-$resolvedFixtureParent = [System.IO.Path]::GetFullPath($FixtureParent).TrimEnd('\') + '\'
+$resolvedFixtureParent = [System.IO.Path]::GetFullPath($FixtureParent).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
 $resolvedFixtureRoot = [System.IO.Path]::GetFullPath($FixtureRoot)
 Assert-True -Condition $resolvedFixtureRoot.StartsWith($resolvedFixtureParent, [System.StringComparison]::OrdinalIgnoreCase) -Message 'fixture cleanup boundary'
 
 $oldLegacyLog = $env:LEGACY_HOOK_LOG
 try {
+    New-Item -ItemType Directory -Force -Path $FixtureRoot | Out-Null
     $legacyLog = Join-Path $FixtureRoot 'legacy-hook.log'
     $legacyRepo = Join-Path $FixtureRoot 'legacy-repo'
     Initialize-Repo -Path $legacyRepo
@@ -52,6 +52,10 @@ $Block
 printf 'legacy\n' >> "`$LEGACY_HOOK_LOG"
 exit 0
 "@.TrimStart(), [System.Text.UTF8Encoding]::new($false))
+
+    if (-not $IsWindows) {
+        [System.IO.File]::SetUnixFileMode($legacyHook, [System.IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+    }
 
     $plainRepo = Join-Path $FixtureRoot 'plain-repo'
     Initialize-Repo -Path $plainRepo

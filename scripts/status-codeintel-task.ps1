@@ -18,15 +18,7 @@ Get-ScheduledTaskInfo -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Silen
 
 Write-Host '== Gateway health =='
 try {
-    $header = @{}
-    $gatewayToken = $env:CODEINTEL_GATEWAY_TOKEN
-    if (-not $gatewayToken) {
-        $state = if ($env:CODEINTEL_HOME) { $env:CODEINTEL_HOME } else { Join-Path $HOME '.codeintel' }
-        $credential = Join-Path $state 'gateway.token'
-        if (Test-Path -LiteralPath $credential -PathType Leaf) { $gatewayToken = [IO.File]::ReadAllText($credential).Trim() }
-    }
-    if ($gatewayToken) { $header.Authorization = "Bearer $gatewayToken" }
-    Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -Headers $header -TimeoutSec 3 | ConvertTo-Json -Depth 8
+    Invoke-RestMethod -Uri "http://127.0.0.1:$Port/live" -TimeoutSec 3 | ConvertTo-Json -Depth 8
 } catch {
     Write-Host "health failed: $($_.Exception.Message)"
 }

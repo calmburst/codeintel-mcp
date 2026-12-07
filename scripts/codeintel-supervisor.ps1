@@ -12,6 +12,7 @@ param(
     [switch]$Once
 )
 
+. (Join-Path $PSScriptRoot 'codeintel-path-boundary.ps1')
 $ErrorActionPreference = 'Continue'
 if ([Environment]::GetEnvironmentVariable('CODEINTEL_START_OLLAMA', 'User') -eq '0') { $env:CODEINTEL_START_OLLAMA = '0' }
 
@@ -173,7 +174,7 @@ function Start-ReindexJob {
         return
     }
     $lock = Join-Path $LogDir 'reindex.lock'
-    if (Test-Path -LiteralPath $lock) {
+    if (Test-CodeIntelReindexLocked $lock) {
         Write-Log 'startup reindex skipped: lock exists'
         return
     }

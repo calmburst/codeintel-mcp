@@ -21,7 +21,7 @@ $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $LogFile = Join-Path $LogDir "reindex-$Stamp.log"
 $LockFile = Join-Path $LogDir 'reindex.lock'
 $LastSuccessFile = Join-Path $LogDir 'last-reindex.json'
-$script:OwnsReindexLock = $false
+$script:ReindexLock = $null
 
 if (-not $env:CODEINTEL_LOG) {
     $env:CODEINTEL_LOG = 'error'
@@ -33,35 +33,12 @@ function Write-Log {
     $line | Tee-Object -FilePath $LogFile -Append | Out-Null
 }
 
-function Remove-StaleLock {
-    if (-not (Test-Path -LiteralPath $LockFile)) { return }
-    $raw = Get-Content -LiteralPath $LockFile -ErrorAction SilentlyContinue | Select-Object -First 1
-    $pidValue = 0
-    if ([int]::TryParse([string]$raw, [ref]$pidValue)) {
-        $existing = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
-        if ($existing) { throw "reindex already running as PID $pidValue" }
-    }
-    Remove-Item -LiteralPath $LockFile -Force -ErrorAction Stop
-}
-
 function Acquire-ReindexLock {
-    Remove-StaleLock
-    try {
-        # CreateNew — атомарный гейт: два одновременных старта не смогут оба считать lock своим.
-        $stream = [System.IO.File]::Open($LockFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-    } catch {
-        $owner = Get-Content -LiteralPath $LockFile -ErrorAction SilentlyContinue | Select-Object -First 1
-        throw "could not acquire reindex lock$(if ($owner) { "; owner=$owner" }): $($_.Exception.Message)"
-    }
-
-    $script:OwnsReindexLock = $true
-    try {
-        $bytes = [System.Text.Encoding]::ASCII.GetBytes([string]$PID)
-        $stream.Write($bytes, 0, $bytes.Length)
-        $stream.Flush($true)
-    } finally {
-        $stream.Dispose()
-    }
+    $script:ReindexLock = Open-CodeIntelReindexLock $LockFile
+    $script:ReindexLock.SetLength(0)
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes([string]$PID)
+    $script:ReindexLock.Write($bytes, 0, $bytes.Length)
+    $script:ReindexLock.Flush()
 }
 
 function Invoke-CodeIntel {
@@ -201,10 +178,5 @@ try {
     Write-Log "fatal: $($_.Exception.Message)"
     exit 1
 } finally {
-    if ($script:OwnsReindexLock -and (Test-Path -LiteralPath $LockFile)) {
-        $owner = Get-Content -LiteralPath $LockFile -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ([string]$owner -eq [string]$PID) {
-            Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
-        }
-    }
+    if ($script:ReindexLock) { $script:ReindexLock.Dispose() }
 }

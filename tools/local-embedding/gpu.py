@@ -1,5 +1,6 @@
 """Own one guarded CUDA worker. All model calls are serialized by the HTTP service."""
 import contextlib
+import queue
 import os
 from pathlib import Path
 from multiprocessing import shared_memory
@@ -12,12 +13,72 @@ import time
 from governor import GpuPolicy, Nvml, SharedControl, system_tick_ms
 
 
+def sample_nvml():
+    # The control pipe also releases a sensor owned by a parent that exits abruptly.
+    def watch_parent():
+        os.read(sys.stdin.fileno(), 1)
+        os._exit(0)
+    threading.Thread(target=watch_parent, daemon=True).start()
+    sensor = Nvml()
+    try:
+        while True:
+            stamp = time.monotonic()
+            temp, util = sensor.sample()
+            sys.stdout.buffer.write(struct.pack("<dii", stamp, temp, util))
+            sys.stdout.buffer.flush()
+            time.sleep(.045)
+    finally:
+        sensor.close()
+
+
+class TelemetryProcess:
+    def __init__(self, command=None):
+        self.child = subprocess.Popen(command or [sys.executable, "-B", str(Path(__file__).resolve()), "--telemetry"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.samples = queue.Queue(maxsize=1)
+        self.receiver = threading.Thread(target=self.receive, daemon=True)
+        self.receiver.start()
+
+    def receive(self):
+        while True:
+            frame = self.child.stdout.read(16)
+            value = struct.unpack("<dii", frame) if len(frame) == 16 else None
+            # Keep only the newest observation; a backlog is not fresh telemetry.
+            with contextlib.suppress(queue.Empty):
+                self.samples.get_nowait()
+            self.samples.put_nowait(value)
+            if value is None:
+                return
+
+    def sample(self, timeout):
+        try:
+            value = self.samples.get(timeout=timeout)
+        except queue.Empty:
+            raise RuntimeError("CUDA telemetry timed out") from None
+        if value is None:
+            raise RuntimeError("CUDA telemetry process exited")
+        stamp, temp, util = value
+        if time.monotonic() - stamp > .6:
+            raise RuntimeError("CUDA telemetry expired")
+        return temp, util
+
+    def stop(self):
+        if self.child.poll() is None:
+            self.child.kill()
+        self.child.wait(timeout=3)
+        self.receiver.join(timeout=3)
+
+    def close(self):
+        self.child.stdin.close()
+        self.child.stdout.close()
+
+
 class CudaBackend:
     def __init__(self, cfg, stopping):
         self.cfg = cfg
         self.stopping = stopping
         self.policy = GpuPolicy(cfg["gpuPercent"], cfg["maxGpuTemperatureC"])
-        self.sensor = Nvml()
+        self.sensor = TelemetryProcess()
         self.memory = shared_memory.SharedMemory(create=True, size=16)
         self.control = SharedControl.from_buffer(self.memory.buf)
         self.process = None
@@ -59,12 +120,25 @@ class CudaBackend:
             self.memory.name, str(self.cfg["contextTokens"]), str(self.cfg["gpuPercent"]), str(self.cfg["threads"]),
         ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        dim, assigned, total = struct.unpack("<iII", self.read(12))
+        dim, assigned, total = self.read_header()
         if dim != self.cfg["dim"] or not 0 < assigned <= total or assigned * 100 > total * self.cfg["gpuPercent"]:
             raise RuntimeError("CUDA worker reported incompatible dimensions or SM allocation")
         self.partition = {"assignedSM": assigned, "totalSM": total}
         self.proof = {}
         self.embed(self.cfg["queryPrefix"] + "find a function")
+        self.embed(self.cfg["documentPrefix"] + "function ready() {}")
+
+    def read_header(self):
+        startup_watchdog = threading.Timer(max(0, self.deadline - time.monotonic()), self.cancel)
+        startup_watchdog.daemon = True
+        startup_watchdog.start()
+        try:
+            if self.failed or self.stopping.is_set():
+                raise RuntimeError(self.failed or "embedding service is stopping")
+            return struct.unpack("<iII", self.read(12))
+        finally:
+            startup_watchdog.cancel()
+            startup_watchdog.join()
 
     def monitor(self):
         last = time.monotonic()
@@ -76,7 +150,7 @@ class CudaBackend:
                     if self.busy:
                         raise RuntimeError("embedding service is stopping")
                     break
-                temp, util = self.sensor.sample()
+                temp, util = self.sensor.sample(.5 if self.metrics else 10)
                 now = time.monotonic()
                 if self.busy:
                     if now - last > .6:
@@ -99,14 +173,14 @@ class CudaBackend:
                 self.control.heartbeat = system_tick_ms()
                 self.last_sample = now
                 last = now
-                self.quit.wait(.045)
         except Exception as exc:
+            if self.quit.is_set():
+                return
             self.failed = str(exc)
             print(f"CodeIntel CUDA supervisor: {exc}", file=sys.stderr, flush=True)
             self.control.duty = 0
             self.control.stop = 1
-            if self.process is not None and self.process.poll() is None:
-                self.process.terminate()
+            self.cancel()
 
     def read(self, size):
         data = self.process.stdout.read(size)
@@ -172,10 +246,11 @@ class CudaBackend:
         self.control.stop = 1
         if self.process is not None and self.process.poll() is None:
             with contextlib.suppress(OSError):
-                self.process.terminate()
+                self.process.kill()
 
     def close(self):
         self.quit.set()
+        self.sensor.stop()
         if self.process is not None:
             if self.process.poll() is None and not self.busy and not self.failed:
                 try:
@@ -195,8 +270,14 @@ class CudaBackend:
             with contextlib.suppress(OSError):
                 self.process.stdin.close()
             self.process.stdout.close()
-        self.observer.join()
+        self.observer.join(timeout=3)
+        if self.observer.is_alive():
+            raise RuntimeError("CUDA supervisor did not stop")
         del self.control
         self.memory.close()
         self.memory.unlink()
         self.sensor.close()
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--telemetry"]:
+    sample_nvml()

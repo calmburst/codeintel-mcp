@@ -1,5 +1,14 @@
 // DDL хранилищ. index.db — §8.2; catalog.db — §8.3. Версия схемы — в meta.
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
+
+export function checkedDimension(value: number): number {
+    if (!Number.isSafeInteger(value) || value < 1 || value > 8192) throw new Error('embedDim must be an integer from 1 to 8192');
+    return value;
+}
+
+export function vectorSchemaSql(dim: number) {
+    return `CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[${checkedDimension(dim)}] distance_metric=cosine)`;
+}
 
 // Схема per-project index.db (§8.2). vec_chunks параметризована размерностью эмбеддера.
 export function indexSchemaSql(embedDim = 768) {
@@ -37,10 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_chunks_embver ON chunks(embedder_version);
 CREATE INDEX IF NOT EXISTS idx_chunks_symbol_nocase ON chunks(symbol_name COLLATE NOCASE);
 
 -- Векторы: sqlite-vec virtual table, rowid = chunk_id
-CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
-  chunk_id  INTEGER PRIMARY KEY,
-  embedding FLOAT[${embedDim}]
-);
+${vectorSchemaSql(embedDim)};
 
 -- FTS5: BM25-сторона гибрида. rowid = chunk_id (синхронизируется вручную при upsert/delete чанка).
 -- Самостоятельная FTS5 (не external-content) — ради надёжной ручной синхронизации; функциональный

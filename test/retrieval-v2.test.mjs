@@ -100,7 +100,7 @@ test('v1 index.db автоматически и идемпотентно пол�
 
     let migrated = openIndexDb(root, { embedDim: 32 });
     assert.ok(migrated.prepare('PRAGMA table_info(chunks)').all().some((column) => column.name === 'parent_chunk_id'));
-    assert.equal(Number(migrated.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value), 9);
+    assert.equal(Number(migrated.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value), 10);
     assert.ok(migrated.prepare('PRAGMA table_info(symbols)').all().some((row) => row.name === 'end_line'));
     assert.equal(Number(migrated.prepare('SELECT parent_chunk_id FROM chunks WHERE chunk_id=11').get().parent_chunk_id), 10);
     assert.equal(Number(migrated.prepare('SELECT parent_chunk_id FROM chunks WHERE chunk_id=14').get().parent_chunk_id), 13);

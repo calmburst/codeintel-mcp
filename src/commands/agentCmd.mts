@@ -42,40 +42,20 @@ export function changedFiles(root: string, { scope = 'uncommitted', range, chang
             const status = tokens[i++];
             if (!status) continue;
             const first = tokens[i++];
-            if (first) files.push(first.replace(/\\/g, '/'));
+            if (first) files.push(first);
             if (/^[RC]/.test(status)) {
                 const second = tokens[i++];
-                if (second) files.push(second.replace(/\\/g, '/'));
+                if (second) files.push(second);
             }
         }
         return files;
     };
-    const diffArgs = ['diff', '--name-status', '-z', '--find-renames'];
-    if (effectiveScope === 'staged') diffArgs.push('--cached');
-    else if (effectiveScope === 'range') diffArgs.push(range);
-    else diffArgs.push('HEAD');
-    diffArgs.push('--');
-
-    let result = runGit(diffArgs, { allowFailure: effectiveScope === 'uncommitted' });
-    let files;
-    if (effectiveScope === 'uncommitted' && (result.error || result.status !== 0)) {
-        // Only an unborn branch may legitimately lack HEAD. If HEAD exists, preserve the
-        // original diff failure instead of silently returning a different scope.
-        const head = runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], { allowFailure: true });
-        if (!head.error && head.status === 0) throw gitError(diffArgs, result);
-        const worktree = runGit(['rev-parse', '--is-inside-work-tree']);
-        const symbolicHead = runGit(['symbolic-ref', '-q', 'HEAD'], { allowFailure: true });
-        if (String(worktree.stdout || '').trim() !== 'true' || symbolicHead.error || symbolicHead.status !== 0) throw gitError(diffArgs, result);
-        // Unborn repository: staged/unstaged state is still knowable.
-        const unstaged = runGit(['diff', '--name-status', '-z', '--find-renames', '--']);
-        const staged = runGit(['diff', '--cached', '--name-status', '-z', '--find-renames', '--']);
-        files = [...parseNameStatus(unstaged.stdout), ...parseNameStatus(staged.stdout)];
-    } else {
-        files = parseNameStatus(result.stdout);
-    }
+    const diff = (...args: string[]) => parseNameStatus(runGit(['diff', '--name-status', '-z', '--find-renames', ...args, '--']).stdout);
+    const files = effectiveScope === 'range' ? diff(range) : diff('--cached');
     if (effectiveScope === 'uncommitted') {
+        for (const path of diff()) files.push(path);
         const untracked = runGit(['ls-files', '--others', '--exclude-standard', '-z']);
-        files.push(...String(untracked.stdout || '').split('\0').filter(Boolean).map((item) => item.replace(/\\/g, '/')));
+        for (const path of String(untracked.stdout || '').split('\0')) if (path) files.push(path);
     }
     return [...new Set<string>(files)];
 }

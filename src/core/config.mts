@@ -1,3 +1,4 @@
+import { checkedDimension } from './schema.mjs';
 // Слой конфигурации: дефолты ← глобальный config.json ← config.json состояния проекта.
 import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -294,5 +295,6 @@ export function loadConfig(root = findProjectRoot()): CodeIntelConfig {
         cfg.embedDim = profile.dim;
         cfg.embedderVersion = profile.space;
     }
+    checkedDimension(cfg.embedDim);
     return cfg;
 }

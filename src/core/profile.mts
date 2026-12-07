@@ -1,10 +1,11 @@
 // Лёгкая наблюдаемость CodeIntel: bounded JSONL без отдельной БД и фонового процесса.
 // Библиотека ничего не регистрирует в CLI/MCP: вызывающие операции создают span, отмечают фазы
 // и завершают его результатом. Любая ошибка профайлера подавляется — диагностика не должна ломать tool call.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { projectDir } from './paths.mjs';
+import { projectDir, readOrdinaryFile } from './paths.mjs';
 
 const PROFILE_VERSION = 1;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -40,10 +41,31 @@ function boundedObject(value, { maxKeys = 24, maxString = 240 }: { maxKeys?: num
     return out;
 }
 
+function readProfile(path: string, encoding: BufferEncoding) {
+    const file = lstatSync(path, { bigint: true });
+    if (!file.isFile() || file.nlink !== 1n) throw new Error('unsafe profile file');
+    return readOrdinaryFile(path, { identity: String(file.dev) + ':' + file.ino, singleLink: true, encoding });
+}
+
+function appendProfile(root: string, path: string, text: string) {
+    const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (before && (!before.isFile() || before.nlink !== 1n)) throw new Error('unsafe profile file');
+    const flags = constants.O_APPEND | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    const fd = openSync(path, before ? flags : flags | constants.O_CREAT | constants.O_EXCL, 0o600);
+    try {
+        const file = fstatSync(fd, { bigint: true });
+        const current = lstatSync(path, { bigint: true });
+        if (profilePath(root) !== path || !file.isFile() || file.nlink !== 1n || !current.isFile()
+            || current.dev !== file.dev || current.ino !== file.ino
+            || (before && (before.dev !== file.dev || before.ino !== file.ino))) throw new Error('profile file changed');
+        appendFileSync(fd, text, 'utf8');
+    } finally { closeSync(fd); }
+}
+
 function trimProfileFile(path: string) {
     try {
         if (!existsSync(path) || statSync(path).size <= MAX_BYTES) return;
-        const source = readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean);
+        const source = readProfile(path, 'utf8').split(/\r?\n/).filter(Boolean);
         const lines = [];
         const budget = Math.floor(MAX_BYTES * 0.8);
         let bytes = 0;
@@ -55,8 +77,8 @@ function trimProfileFile(path: string) {
             bytes += lineBytes;
         }
         lines.reverse();
-        const tmp = `${path}.${process.pid}.tmp`;
-        writeFileSync(tmp, `${lines.join('\n')}\n`, 'utf8');
+        const tmp = `${path}.${randomUUID()}.tmp`;
+        writeFileSync(tmp, `${lines.join('\n')}\n`, { flag: 'wx', mode: 0o600 });
         renameSync(tmp, path);
     } catch {
         // best effort: параллельный writer или read-only FS не должны влиять на основной вызов
@@ -86,7 +108,7 @@ export function recordProfile(root: string, event) {
             meta: boundedObject(event.meta),
             ...(event.errorCode ? { errorCode: String(event.errorCode).slice(0, 96) } : {}),
         };
-        appendFileSync(path, `${JSON.stringify(normalized)}\n`, 'utf8');
+        appendProfile(root, path, `${JSON.stringify(normalized)}\n`);
         const writes = (writesByPath.get(path) || 0) + 1;
         writesByPath.set(path, writes);
         // CLI обычно живёт один вызов: первый write каждого процесса тоже обязан проверить bound.
@@ -172,7 +194,7 @@ export function profileSummary(root: string, { tool, sinceMs = 24 * 60 * 60 * 10
     let events = [];
     try {
         const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 0);
-        events = readFileSync(path, 'utf8')
+        events = readProfile(path, 'utf8')
             .split(/\r?\n/)
             .filter(Boolean)
             .slice(-Math.max(1, Math.min(KEEP_EVENTS, Math.trunc(Number(limit) || KEEP_EVENTS))))

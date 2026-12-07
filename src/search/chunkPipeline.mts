@@ -1,3 +1,4 @@
+import { vectorSchemaSql } from '../core/schema.mjs';
 import type { CodeIntelConfig } from '../core/config.mjs';
 // Конвейер чанков (M2): синхронная запись чанков в reindex-транзакцию + асинхронный эмбеддинг.
 // Двухуровневый skip §9.1: неизменный chunk_hash → чанк (и его вектор) переиспользуется без re-embed.
@@ -447,7 +448,7 @@ async function embedRebuildUnlocked(root: string, cfg: CodeIntelConfig, options,
             }
             orphans = sweepOrphans(db);
             db.exec('DROP TABLE IF EXISTS vec_chunks');
-            db.exec(`CREATE VIRTUAL TABLE vec_chunks USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[${cfg.embedDim}])`);
+            db.exec(vectorSchemaSql(cfg.embedDim));
             db.exec('INSERT INTO vec_chunks(chunk_id,embedding) SELECT chunk_id,embedding FROM staged_embeddings');
             if (db.prepare('SELECT COUNT(*) AS n FROM vec_chunks').get().n !== count) {
                 throw new CodeIntelError(ErrorCode.DB, 'неполное поколение векторов');

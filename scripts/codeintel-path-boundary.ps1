@@ -43,3 +43,23 @@ function Get-CodeIntelOrdinaryPath {
     $depth = if ($relative -eq '.') { 0 } else { ($relative -split [regex]::Escape([string][System.IO.Path]::DirectorySeparatorChar)).Count }
     return [pscustomobject]@{ FullName = $target.FullName; Depth = $depth; Item = $target.Item }
 }
+
+# The sentinel persists. Only the open FileShare.None handle denotes an active reindex.
+function Open-CodeIntelReindexLock {
+    param([string]$Path)
+    return [System.IO.File]::Open($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+}
+
+function Test-CodeIntelReindexLocked {
+    param([string]$Path)
+    if (-not [System.IO.File]::Exists($Path)) { return $false }
+    try {
+        $probe = [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+        $probe.Dispose()
+        return $false
+    } catch [System.IO.FileNotFoundException] {
+        return $false
+    } catch [System.IO.IOException] {
+        return $true
+    }
+}

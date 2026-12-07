@@ -209,10 +209,16 @@ async function runJobInProjectState(root: string, cfg: CodeIntelConfig, type, pa
                 let serverTests = aff.serverTests === 'ALL' ? listServerTests(root, db) : aff.serverTests;
                 // coverage-matrix уточняет (моки/динамика) — добавляем тесты, покрывающие изменённые функции.
                 const covTests = coverageAffected(db, { changedFiles, changedSymbols: payload.changedSymbols });
-                serverTests = [...new Set([...serverTests, ...covTests])];
+                serverTests = [...new Set([...serverTests, ...covTests])].filter(file => !file.startsWith('apps/web/'));
                 const res = runNodeTests(root, serverTests, { type: 'test-affected', jobId });
-                await withResources([rootWriteResource(root)], async () => writeTestResult(db, root, cfg, 'affected', res));
-                return { type, affected: aff, serverTestsRun: res.testsRun, ...res };
+                const webPlanned = aff.vitest.related.length > 0 || aff.vitest.affectedTestFiles.length > 0;
+                const complete = !webPlanned && res.testsRun > 0;
+                await withResources([rootWriteResource(root)], async () => {
+                    if (complete) writeTestResult(db, root, cfg, 'affected', res);
+                    else db.prepare("DELETE FROM check_cache WHERE target='tests:affected' AND check_type='node-test'").run();
+                });
+                return { type, affected: aff, complete, status: res.failed ? 'failed' : complete ? 'passed' : 'incomplete',
+                    web: { status: webPlanned ? 'not-run' : 'not-applicable', plan: aff.vitest }, serverTestsRun: res.testsRun, ...res };
             }
             case 'test_full': {
                 let res;

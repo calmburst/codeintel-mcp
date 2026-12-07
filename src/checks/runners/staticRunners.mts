@@ -40,7 +40,7 @@ export async function runPrettier(root: string, relPath) {
             diagnostics: ok ? [] : [diag({ source: 'prettier', file: abs, severity: Severity.Warning, code: 'prettier/format', message: 'файл не отформатирован по prettier', fixable: true })],
         };
     } catch (e) {
-        return { available: true, version, diagnostics: [diag({ source: 'prettier', file: abs, severity: Severity.Info, message: 'prettier: ' + e.message })] };
+        return { available: true, version, diagnostics: [diag({ source: 'prettier', file: abs, severity: Severity.Error, code: 'PRETTIER_RUNNER_FAILED', message: 'prettier: ' + e.message })] };
     }
 }
 
@@ -78,7 +78,7 @@ export async function runEslint(root: string, relPath) {
         return { available: true, version, diagnostics };
     } catch (e) {
         log.debug('eslint runner', e.message);
-        return { available: true, version, diagnostics: [diag({ source: 'eslint', file: abs, severity: Severity.Info, message: 'eslint: ' + e.message })] };
+        return { available: true, version, diagnostics: [diag({ source: 'eslint', file: abs, severity: Severity.Error, code: 'ESLINT_RUNNER_FAILED', message: 'eslint: ' + e.message })] };
     }
 }
 

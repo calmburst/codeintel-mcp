@@ -49,7 +49,7 @@ function contained(root: string, path: string) {
     return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 }
 
-export function readOrdinaryFile(path: string, { identity, privateFile = false, encoding = 'utf8' }: { identity?: string; privateFile?: boolean; encoding?: BufferEncoding } = {}) {
+export function readOrdinaryFile(path: string, { identity, privateFile = false, singleLink = false, encoding = 'utf8' }: { identity?: string; privateFile?: boolean; singleLink?: boolean; encoding?: BufferEncoding } = {}) {
     const invalid = () => new CodeIntelError(ErrorCode.IO, 'файл подменён или имеет небезопасный тип');
     const before = lstatSync(path, { bigint: true });
     if (!before.isFile() || (identity && identity !== `${before.dev}:${before.ino}`)) throw invalid();
@@ -57,7 +57,8 @@ export function readOrdinaryFile(path: string, { identity, privateFile = false, 
     try {
         const info = fstatSync(fd, { bigint: true });
         if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino
-            || (privateFile && (info.nlink !== 1n || (process.platform !== 'win32' && (info.mode & 0o077n) !== 0n)))) throw invalid();
+            || ((privateFile || singleLink) && info.nlink !== 1n)
+            || (privateFile && process.platform !== 'win32' && (info.mode & 0o077n) !== 0n)) throw invalid();
         return readFileSync(fd, encoding);
     } finally { closeSync(fd); }
 }
