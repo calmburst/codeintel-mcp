@@ -181,8 +181,8 @@ test('exact branch пропускает NL, использует NOCASE index и
         } };
     } };
     assert.ok(exactCandidateIds(capture, 'underscoredHelper', {}, 10).length);
-    const plan = plans.map(row => row.detail).join(' ');
-    assert.match(plan, /idx_chunks_symbol_nocase/i);
+    const steps = plans.map(row => row.detail);
+    assert.ok(steps.some(step => /\bSEARCH\b.*\bidx_chunks_symbol_nocase\b.*\bsymbol_name\s*=\s*\?/i.test(step)), steps.join('\n'));
     const lexical = await search(root, cfg, { query: 'underscored helper', k: 3, explain: true });
     const helper = lexical.results.find((item) => item.symbol === 'underscoredHelper');
     assert.ok(helper);
