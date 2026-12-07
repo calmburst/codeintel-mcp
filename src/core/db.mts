@@ -290,40 +290,36 @@ export function applyIndexSchema(db: DatabaseSync, embedDim = 768, { fromVersion
         const chunks = db
             .prepare(`SELECT chunk_id,file_id,symbol_name AS name,kind,start_line,end_line FROM chunks WHERE kind IN ${significant} ORDER BY chunk_id`)
             .all();
-        const keyOf = (row) => `${row.file_id}\u0000${row.kind}\u0000${row.name}`;
-        const chunksBySymbol = new Map();
-        for (const chunk of chunks) {
-            const key = keyOf(chunk);
-            if (!chunksBySymbol.has(key)) chunksBySymbol.set(key, []);
-            chunksBySymbol.get(key).push(chunk);
-        }
-        const pending = symbols.map((symbol) => {
-            const candidates = (chunksBySymbol.get(keyOf(symbol)) || []).filter((chunk) => {
-                if (symbol.end_line == null) return chunk.start_line === symbol.start_line;
-                return chunk.end_line === symbol.end_line
-                    && chunk.start_line <= symbol.start_line
-                    && chunk.end_line >= symbol.start_line;
-            });
-            return { symbol, candidates };
-        });
-        const assigned = new Map();
-        const usedChunks = new Set();
-        const assign = (entry, exactOnly) => {
-            if (assigned.has(entry.symbol.symbol_id)) return;
-            const available = entry.candidates
-                .filter((chunk) => !usedChunks.has(chunk.chunk_id))
-                .filter((chunk) => !exactOnly || chunk.start_line === entry.symbol.start_line)
-                .sort((a, b) => {
-                    const aExact = a.start_line === entry.symbol.start_line ? 0 : 1;
-                    const bExact = b.start_line === entry.symbol.start_line ? 0 : 1;
-                    return aExact - bExact || (a.end_line - a.start_line) - (b.end_line - b.start_line) || a.chunk_id - b.chunk_id;
-                });
-            if (!available.length) return;
-            assigned.set(entry.symbol.symbol_id, available[0]);
-            usedChunks.add(available[0].chunk_id);
+        const key = (row, ...coordinates: string[]) => JSON.stringify([row.file_id, row.kind, row.name, ...coordinates.map(coord => row[coord])]);
+        type Candidate = (typeof chunks)[number];
+        const byStart = new Map<string, Candidate[]>(), byRange = new Map<string, Candidate[]>();
+        const add = (map: Map<string, Candidate[]>, k: string, c: Candidate) => {
+            if (!map.has(k)) map.set(k, []);
+            map.get(k).push(c);
         };
-        for (const entry of pending) assign(entry, true);
-        for (const entry of pending) assign(entry, false);
+        // Queues share references; every chunk appears once per coordinate index, never once per symbol.
+        chunks.sort((a,b) => Number(b.end_line)-Number(a.end_line) || Number(b.chunk_id)-Number(a.chunk_id));
+        for (const c of chunks) {
+            add(byStart, key(c, 'start_line'), c);
+            add(byRange, key(c, 'start_line','end_line'), c);
+        }
+        const used = new Set(), assigned = new Map();
+        const assign = (s, c) => { used.add(c.chunk_id); assigned.set(s.symbol_id, c); };
+        for (const s of symbols) {
+            const queue = s.end_line == null ? byStart.get(key(s, 'start_line')) : byRange.get(key(s, 'start_line','end_line'));
+            while (queue?.length && used.has(queue.at(-1).chunk_id)) queue.pop();
+            if (queue?.length) assign(s, queue.pop());
+        }
+        const byEnd = new Map<string, Candidate[]>(), available = new Map<string, Candidate[]>();
+        chunks.sort((a,b) => Number(b.start_line)-Number(a.start_line) || Number(a.chunk_id)-Number(b.chunk_id));
+        for (const c of chunks) if (!used.has(c.chunk_id)) add(byEnd, key(c,'end_line'), c);
+        for (const s of symbols.sort((a,b) => Number(a.start_line)-Number(b.start_line))) {
+            if (assigned.has(s.symbol_id) || s.end_line == null) continue;
+            const k = key(s, 'end_line'), queue = byEnd.get(k);
+            while (queue?.length && Number(queue.at(-1).start_line) < Number(s.start_line)) add(available, k, queue.pop());
+            const choices = available.get(k);
+            if (choices?.length) assign(s, choices.pop());
+        }
 
         db.exec(`UPDATE symbols SET end_line=NULL WHERE kind IN ${significant}`);
         const updateEnd = db.prepare('UPDATE symbols SET end_line=? WHERE symbol_id=?');

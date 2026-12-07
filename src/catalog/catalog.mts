@@ -84,7 +84,7 @@ export function registerProject(root: string, { name }: { name?: string } = {}) 
             if (existsSync(existing.index_db) && rootKey(existing.index_db) !== rootKey(idx)) {
                 throw new CodeIntelError(ErrorCode.IO, 'зарегистрированный индекс использует другое существующее хранилище');
             }
-            const finalName = uniqueProjectName(db, projName, canonical, existing.project_id);
+            const finalName = name ? uniqueProjectName(db, name, canonical, existing.project_id) : existing.name;
             const occupied = db.prepare('SELECT project_id FROM projects WHERE root_path=?').get(canonical);
             const keepAlias = existing.root_path !== canonical && existsSync(existing.index_db);
             const finalRoot = keepAlias || (occupied && occupied.project_id !== existing.project_id) ? existing.root_path : canonical;
@@ -162,9 +162,11 @@ function refreshSummary(root: string, projectId, parentCfg) {
     try {
         const cfg = loadConfig(root);
         const db = openIndexDb(root, { embedDim: cfg.embedDim });
-        const fileCount = db.prepare('SELECT COUNT(*) c FROM files').get().c as number;
-        const chunkCount = db.prepare('SELECT COUNT(*) c FROM chunks').get().c as number;
-        db.close();
+        let fileCount: number, chunkCount: number;
+        try {
+            fileCount = db.prepare('SELECT COUNT(*) c FROM files').get().c as number;
+            chunkCount = db.prepare('SELECT COUNT(*) c FROM chunks').get().c as number;
+        } finally { db.close(); }
         upsertSummary(projectId, { fileCount, chunkCount });
     } catch (e) {
         log.debug('refreshSummary', root, e.message);
@@ -205,7 +207,7 @@ export async function catalogSearch(cwdRoot: string, { query, project, scope = '
                 for (const row of r.results) merged.push({ project: p.name, ...row });
             });
         } catch (e) {
-            if ((project || scope !== 'all') && isAccessDenied(e)) throw e;
+            if (project || scope !== 'all') throw e;
             log.debug('catalogSearch project', p.name, e.message);
         }
     }

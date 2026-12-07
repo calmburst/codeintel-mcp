@@ -9,19 +9,9 @@ import { getMeta, openDb, projectInitialized } from '../core/db.mjs';
 import { indexDbPath } from '../core/paths.mjs';
 import { indexStatus } from '../core/index.mjs';
 import { statusSummary } from '../checks/cache.mjs';
-import { readGatewayLock } from '../gateway/daemon.mjs';
+import { readGatewayLock, verifyGatewayLock } from '../gateway/daemon.mjs';
 
 const BIN_DIR = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), 'bin');
-
-async function gatewayAlive(lock, timeoutMs = 1200) {
-    if (!lock?.port) return false;
-    try {
-        const r = await fetch(`http://127.0.0.1:${lock.port}/live`, { signal: AbortSignal.timeout(timeoutMs) });
-        return r.ok;
-    } catch {
-        return false;
-    }
-}
 
 function autoStartGateway(root: string) {
     const child = spawn(process.execPath, [join(BIN_DIR, 'codeintel-gateway.mjs')], {
@@ -110,7 +100,7 @@ export function registerHookCommands(define) {
             // Шлюз-демон: проверка живости + авто-старт (§7.1a/§15).
             if (!opts['no-gateway']) {
                 const lock = readGatewayLock();
-                const alive = await gatewayAlive(lock);
+                const alive = await verifyGatewayLock(lock);
                 if (alive) lines.push(`[codeintel] шлюз-демон жив на :${lock.port} (единая точка федерации утилита+serena+CRG).`);
                 else {
                     autoStartGateway(root);

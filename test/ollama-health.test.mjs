@@ -9,19 +9,21 @@ const CFG = {
     embedderVersion: 'qwen3-embedding-0.6b:1024',
 };
 
-test('проверка доступности Ollama использует локальный version endpoint', async (t) => {
+test('проверка доступности Ollama запрашивает настроенную модель', async (t) => {
     const originalFetch = globalThis.fetch;
-    let requestedUrl;
     t.after(() => {
         globalThis.fetch = originalFetch;
     });
-    globalThis.fetch = async (url) => {
-        requestedUrl = String(url);
-        return { ok: true };
+    const requests = [];
+    globalThis.fetch = async (url, options) => {
+        requests.push({ url: String(url), method: options.method, body: JSON.parse(options.body) });
+        return { ok: requests.length === 1 };
     };
 
     assert.equal(await ollamaEmbedder(CFG).available(), true);
-    assert.equal(requestedUrl, `${CFG.ollamaUrl}/api/version`);
+    assert.equal(await ollamaEmbedder(CFG).available(), false);
+    const expected = { url: `${CFG.ollamaUrl}/api/show`, method: 'POST', body: { model: CFG.ollamaModel } };
+    assert.deepEqual(requests, [expected, expected]);
 });
 
 test('проверка доступности Ollama возвращает false при сетевой ошибке', async (t) => {

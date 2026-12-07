@@ -118,6 +118,17 @@ export function vectorCount(db, { embedderVersion }: { embedderVersion?: string 
 
 // Покрытие активной версией в пределах того же scope, который использует semantic consumer.
 // Нужна не только для статуса: negative verdict при pending vectors обязан быть inconclusive.
+export function countCurrentVectors(db, rows, version: string, scoped: boolean) {
+    const ids = scoped ? null : vectorIdSet(db);
+    const lookup = scoped ? db.prepare('SELECT 1 FROM vec_chunks WHERE chunk_id=?') : null;
+    let current = 0;
+    for (const row of rows) {
+        if (row.embedder_version !== version) continue;
+        if (lookup ? lookup.get(BigInt(row.chunk_id)) : ids.has(Number(row.chunk_id))) current++;
+    }
+    return current;
+}
+
 export function vectorCoverage(db, { embedderVersion, kinds, minLen = 0, dir, files, symbols, lang }: {
     embedderVersion?: string;
     kinds?: string[];
@@ -128,7 +139,7 @@ export function vectorCoverage(db, { embedderVersion, kinds, minLen = 0, dir, fi
     lang?: string;
 } = {}) {
     if (!embedderVersion) return { eligible: 0, current: 0, pending: 0, ratio: 0, complete: false };
-    if (Array.isArray(files) && files.length === 0) return { eligible: 0, current: 0, pending: 0, ratio: 1, complete: true };
+    if ([files, kinds, symbols].some(filter => Array.isArray(filter) && filter.length === 0)) return { eligible: 0, current: 0, pending: 0, ratio: 1, complete: true };
     const filters = [];
     const params = [];
     if (kinds?.length) {
@@ -159,12 +170,8 @@ export function vectorCoverage(db, { embedderVersion, kinds, minLen = 0, dir, fi
     const rows = db
         .prepare(`SELECT c.chunk_id, c.embedder_version FROM chunks c JOIN files f ON f.file_id=c.file_id${where}`)
         .all(...params);
-    const vectors = vectorIdSet(db);
     const eligible = rows.length;
-    let current = 0;
-    for (const row of rows) {
-        if (row.embedder_version === embedderVersion && vectors.has(Number(row.chunk_id))) current++;
-    }
+    const current = countCurrentVectors(db, rows, embedderVersion, filters.length > 0);
     const pending = Math.max(0, eligible - current);
     return { eligible, current, pending, ratio: eligible ? +(current / eligible).toFixed(4) : 1, complete: pending === 0 };
 }

@@ -3,7 +3,7 @@
 // агент НЕ запускает L2 на idle (L1 = только статанализ).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, readdirSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -13,7 +13,7 @@ const HOME = mkdtempSync(join(tmpdir(), 'ci-home-m6-'));
 process.env.CODEINTEL_HOME = HOME;
 
 const { loadConfig } = await import('../src/core/config.mjs');
-const { projectDir } = await import('../src/core/paths.mjs');
+const { listStoredJobs } = await import('../src/coordinator/store.mjs');
 const { openIndexDb } = await import('../src/core/db.mjs');
 const { main } = await import('../src/cli.mjs');
 const { reindex } = await import('../src/index/indexer.mjs');
@@ -150,10 +150,9 @@ test('build/e2e — отдельные jobId-команды, не блокиру
 test('агент НЕ запускает L2 на idle: runL1 не создаёт ни одной задачи (только статанализ)', async () => {
     const root = mkProj({ 'a.mjs': 'export const a=1;\n', 'b.mjs': "import './a.mjs';\nexport const b=2;\n" });
     const cfg = await initIndex(root);
+    const jobsBefore = listStoredJobs(root);
     await runL1(root, cfg, ['a.mjs', 'b.mjs']);
-    const jobsDir = join(projectDir(root), 'jobs');
-    const jobs = existsSync(jobsDir) ? readdirSync(jobsDir) : [];
-    assert.equal(jobs.length, 0, 'L1 не порождает L2-задач (инвариант: агент не запускает L2 авто)');
+    assert.deepEqual(listStoredJobs(root), jobsBefore, 'L1 оставляет очередь координатора без изменений');
     rmSync(root, { recursive: true, force: true });
 });
 

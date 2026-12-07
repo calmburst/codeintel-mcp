@@ -96,6 +96,8 @@ test('duplicates: игнор-правило подавляет намеренн�
     const root = tmpProject({ 'edge.mjs': sharedBody('identityImpl'), 'node.mjs': sharedBody('identityImpl') });
     const cfg = await initHashProject(root, { dupIgnore: ['(edge|node)\\.mjs'] });
     await indexAndEmbed(root, cfg);
+    const control = findDuplicates(root, { ...cfg, dupIgnore: [] }, { threshold: 0.85, minLen: 20 });
+    assert.ok(control.clusters.some(({ members }) => ['edge.mjs:', 'node.mjs:'].every(prefix => members.some(m => m.loc.startsWith(prefix)))));
     const res = findDuplicates(root, cfg, { threshold: 0.85, minLen: 20 });
     assert.equal(res.pairsAboveThreshold, 0, 'пара edge/node подавлена правилом игнора');
     assert.equal(res.clusters.length, 0);

@@ -55,13 +55,13 @@ try {
         cleanupRoot = $CleanupRoot
         completedAt = (Get-Date).ToString('o')
         logFile = $LogFile
-    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $LastSuccessFile -Encoding UTF8
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $LastSuccessFile -Encoding UTF8 -ErrorAction Stop
     Write-Log "last success marker written: $LastSuccessFile"
 
     Write-Log "restarting scheduled task: $TaskPath$TaskName"
-    Stop-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
+    Stop-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop
     Start-Sleep -Seconds 3
-    Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
+    Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop
     Write-Log 'scheduled task restarted'
     exit 0
 } catch {

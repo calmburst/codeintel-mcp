@@ -24,14 +24,25 @@ export async function serveLocalEmbeddings(root: string, cfg: CodeIntelConfig, {
     if (useArchive && (!assets.archive || !existsSync(join(assets.cache, assets.archive)))) {
         throw new Error('Отсутствует проверенный CPU runtime. Выполните codeintel embed_setup.');
     }
-    const managed = useArchive ? await unpackManagedRuntime(root, assets) : null;
+    const stopping = new AbortController();
+    const onMessage = (message: { type?: string }) => {
+        if (message?.type === 'codeintel-stop') stopping.abort();
+    };
+    if (process.connected) process.on('message', onMessage);
+    let managed;
     try {
+        managed = useArchive ? await unpackManagedRuntime(root, assets) : null;
+        if (stopping.signal.aborted) return;
         if (managed) options.llamaServer = managed.server;
-        return await runService(root, cfg, options);
-    } finally { managed?.close(); }
+        return await runService(root, cfg, options, stopping.signal);
+    } finally {
+        process.removeListener('message', onMessage);
+        if (process.connected) process.disconnect();
+        managed?.close();
+    }
 }
 
-async function runService(root: string, cfg: CodeIntelConfig, options) {
+async function runService(root: string, cfg: CodeIntelConfig, options, signal: AbortSignal) {
     for (const field of ['modelPath', 'python', options.device === 'cpu' ? 'llamaServer' : 'worker']) {
         if (typeof options[field] !== 'string' || !options[field].trim()) {
             throw new CodeIntelError(ErrorCode.BAD_ARGS, `localEmbedding.${field} is required by embed_serve`);
@@ -74,6 +85,7 @@ async function runService(root: string, cfg: CodeIntelConfig, options) {
     });
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    signal.addEventListener('abort', stop, { once: true });
     child.stdin.on('error', () => {}); // a startup error can close the control pipe before the first write
     try {
         child.stdin.write(JSON.stringify(options) + '\n');
@@ -81,6 +93,7 @@ async function runService(root: string, cfg: CodeIntelConfig, options) {
     } finally {
         process.removeListener('SIGINT', stop);
         process.removeListener('SIGTERM', stop);
+        signal.removeEventListener('abort', stop);
         child.stdin.destroy();
     }
 }

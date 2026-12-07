@@ -7,6 +7,7 @@
     "bin/*.mjs",
     "src/**/*.mjs",
     "scripts/**/*.ps1",
+    "scripts/check-package-outputs.mjs",
     "hooks/**/*.{ps1,json}",
     "docs/**/*.md",
     "bench/**/*.{mjs,py,json}",
@@ -39,7 +40,8 @@
     "bench:golden": "node bench/agent-golden.mjs",
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "typecheck": "npm run build -- --noEmit",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "prepack": "node scripts/check-package-outputs.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",

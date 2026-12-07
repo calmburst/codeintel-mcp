@@ -50,7 +50,9 @@ test('catalog_scan регистрирует прямых детей корня',
 });
 
 test('изоляция по умолчанию: поиск из projA не возвращает результаты projB', async () => {
-    const r = await catalogSearch(projA, { query: 'jwt refresh token rotation', scope: 'project' });
+    const local = await catalogSearch(projA, { query: 'dirtyBanknoteCommission' });
+    assert.ok(local.results.some(x => x.project === 'moya-mini' && x.symbol === 'dirtyBanknoteCommission'));
+    const r = await catalogSearch(projA, { query: 'jwt refresh token rotation' });
     assert.equal(r.mode, 'isolated');
     assert.ok(!r.results.some((x) => x.project === 'crm-mini'), 'изоляция: чужой проект не просочился');
 });

@@ -2,7 +2,7 @@ import type { CodeIntelConfig } from '../core/config.mjs';
 // Перечисление индексируемых файлов (§9.3): уважение корневых и вложенных .gitignore,
 // явные include/exclude и чёрный список каталогов.
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
-import { basename, join, relative, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import ignoreModule from 'ignore';
 const ignore = ignoreModule.default;
 
@@ -70,7 +70,8 @@ function includeMayMatchDescendant(patterns, rel: string) {
         if (!pattern.includes('/')) return true;
 
         const wildcardAt = pattern.search(/[?*[{]/);
-        const staticPrefix = (wildcardAt < 0 ? pattern : pattern.slice(0, wildcardAt)).replace(/\/+$/, '');
+        const literal = wildcardAt < 0 ? pattern : pattern.slice(0, pattern.lastIndexOf('/', wildcardAt) + 1);
+        const staticPrefix = literal.replace(/\/+$/, '');
         if (!staticPrefix) return true;
         return staticPrefix === dir
             || staticPrefix.startsWith(`${dir}/`)
@@ -101,10 +102,13 @@ export function makeIgnoredPredicate(root: string, cfg: CodeIntelConfig) {
     return (abs, stats) => {
         if (abs === root) return false;
         const rel = toPosixRel(root, abs);
-        if (!rel || rel.startsWith('..')) return false;
+        if (!rel) return false;
+        if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return true;
         const isDir = stats ? stats.isDirectory() : !langOf(cfg, abs); // без stats считаем «не файл с расширением» каталогом-кандидатом
         const parts = rel.split('/');
         const containingParts = parts.slice(0, -1);
+        if (hasBlacklistedSegment(isDir ? rel : containingParts.join('/'), blackset)) return true;
+        if (parts.at(-1) === '.gitignore') return false;
         const gitStack = [{ base: '', matcher: matcherAt('') }];
         for (let i = 1; i <= containingParts.length; i++) {
             const base = containingParts.slice(0, i).join('/');
@@ -113,7 +117,6 @@ export function makeIgnoredPredicate(root: string, cfg: CodeIntelConfig) {
         if ([...readErrorBases].some((base) => !base || rel === base || rel.startsWith(`${base}/`))) return true;
         // The predicate is also called directly by doctor for a file, without first
         // visiting its parents, so every path segment must enforce the blacklist.
-        if (hasBlacklistedSegment(rel, blackset)) return true;
         if (isDir) {
             if (ignores(excludeIg, rel, true)) return true;
             return ignoredByGitStack(gitStack, rel, true) && !includeMayMatchDescendant(cfg.include, rel);
@@ -141,7 +144,7 @@ export function walk(root: string, cfg: CodeIntelConfig, { readdir = readdirSync
         const rel = toPosixRel(root, abs);
         failures.push({
             stage,
-            path: rel && !rel.startsWith('..') ? rel : '',
+            path: rel && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel) ? rel : '',
             kind,
             error: error?.message || String(error),
         });

@@ -1,0 +1,78 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { radiusRecall, scoreRanking } from '../bench/retrieval-metrics.mjs';
+import { openIndexDb } from '../src/core/db.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { reindex } from '../src/index/indexer.mjs';
+import { buildChunkWriter, embedPending } from '../src/search/chunkPipeline.mjs';
+import { putResult } from '../src/checks/cache.mjs';
+import { runnerVersion } from '../src/checks/policy.mjs';
+
+test('nDCG normalizes against the labelled top-K, and radius recall requires measured paths', () => {
+    const metric = scoreRanking(['found', 'found'], ['found', 'missed'], 2, (a, b) => a === b);
+    assert.equal(metric.ndcg, 1 / (1 + 1 / Math.log2(3)));
+    assert.equal(metric.recall, 0.5);
+    const expected = new Set(['a/index.mjs', 'b/index.mjs']);
+    assert.equal(radiusRecall(expected, new Set(['a/index.mjs', 'irrelevant/index.mjs'])), 0.5);
+    assert.equal(radiusRecall(expected, null), null);
+    assert.equal(radiusRecall(new Set(), new Set()), null);
+});
+
+test('benchmark CLIs measure real coverage, fail on absent churn inputs and isolate cache writes', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-bench-regression-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const home = join(dir, 'home'), root = join(dir, 'project');
+    process.env.CODEINTEL_HOME = home;
+    mkdirSync(home);
+    mkdirSync(join(root, 'a'), { recursive: true });
+    mkdirSync(join(root, 'b'));
+    const mock = join(dir, 'crg.mjs');
+    writeFileSync(mock, `
+        import { McpServer } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/server'))};
+        import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/server/stdio'))};
+        import { z } from ${JSON.stringify(import.meta.resolve('zod'))};
+        const server = new McpServer({ name: 'bench-fixture', version: '1' });
+        for (const name of ['get_minimal_context_tool', 'get_impact_radius_tool']) {
+            server.registerTool(name, { inputSchema: z.object({}) }, async () => ({
+                content: [{ type: 'text', text: JSON.stringify({ files: ['a/consumer.mjs'] }) }],
+            }));
+        }
+        await server.connect(new StdioServerTransport());
+    `);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ embedder: 'hash', embedDim: 8, crgCommand: process.execPath, crgArgs: [mock] }));
+    writeFileSync(join(root, 'hub.mjs'), 'export function hub(value) { return value; }');
+    for (const sub of ['a','b']) writeFileSync(join(root, sub, 'consumer.mjs'), "import { hub } from '../hub.mjs';\nexport function consumer(input) { return hub(input); }\n");
+    const cfg = loadConfig(root);
+    openIndexDb(root, { create: true, embedDim: cfg.embedDim, embedder: cfg.embedder }).close();
+    reindex(root, cfg, { onChangedFile: buildChunkWriter(cfg) });
+    await embedPending(root, cfg);
+    const run = (file, args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bench/' + file, import.meta.url)), root, ...args],
+        { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    const macro = run('macro.mjs', ['hub.mjs']);
+    assert.equal(macro.status, 1, macro.stderr);
+    const report = JSON.parse(readFileSync(join(root, 'debug_logs/codeintel-bench/macro-search-efficiency.json'), 'utf8'));
+    assert.equal(report.perHub[0].blastRadius, 2);
+    assert.equal(report.radius_recall.B, 0.5);
+    assert.equal(report.radius_recall.C, null);
+    assert.equal(report.thresholds_18_7_cost['radius_recall(C) >= radius_recall(A)+0.10'], false);
+
+    const churn = run('churn-eval.mjs', ['missing.mjs']);
+    assert.equal(churn.status, 1, churn.stderr);
+    assert.match(churn.stdout, /VERDICT: FAIL/);
+    const db = openIndexDb(root);
+    try {
+        const target = 'a/consumer.mjs';
+        putResult(db, root, { target, checkType: 'eslint', runnerVersion: runnerVersion(root, 'eslint', target), diagnostics: [], ttlMs: cfg.checkTtlMs });
+        const rows = () => db.prepare('SELECT * FROM check_cache ORDER BY cache_key').all();
+        const before = rows();
+        const micro = run('micro.mjs', [join(dir, 'micro.json'), 'hub']);
+        assert.equal(micro.status, 0, micro.stderr);
+        assert.equal(JSON.parse(readFileSync(join(dir, 'micro.json'), 'utf8')).metrics.l0_check_status_ms.n, 60);
+        assert.deepEqual(rows(), before);
+    } finally { db.close(); }
+});

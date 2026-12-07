@@ -250,22 +250,50 @@ export function collapseCandidateFamilies(nodes, adj, simOf, minSize = 2) {
     const remaining = new Set(nodes.filter((i) => adj.get(i)?.size));
     const degrees = new Map([...remaining].map((i) => [i, [...adj.get(i)].filter((j) => remaining.has(j)).length]));
     const families = [];
+    // Lazy heap: removals only reduce degree. Discard outdated entries when popped.
+    type Seed = { id: number; degree: number };
+    const heap: Seed[] = [];
+    const higher = (a: Seed, b: Seed) => a.degree > b.degree || (a.degree === b.degree && a.id < b.id);
+    const push = (id: number, degree: number) => {
+        const value = { id, degree };
+        let idx = heap.length;
+        heap.push(value);
+        while (idx > 0) {
+            const parent = Math.floor((idx - 1) / 2);
+            if (!higher(value, heap[parent])) break;
+            heap[idx] = heap[parent];
+            idx = parent;
+        }
+        heap[idx] = value;
+    };
+    const pop = () => {
+        const value = heap[0], tail = heap.pop();
+        if (heap.length) {
+            let idx = 0;
+            while (2 * idx + 1 < heap.length) {
+                let child = 2 * idx + 1;
+                if (child + 1 < heap.length && higher(heap[child + 1], heap[child])) child++;
+                if (!higher(heap[child], tail)) break;
+                heap[idx] = heap[child];
+                idx = child;
+            }
+            heap[idx] = tail;
+        }
+        return value;
+    };
+    for (const [id,degree] of degrees) push(Number(id), degree);
     const remove = (i) => {
         remaining.delete(i);
         for (const j of adj.get(i)) {
-            if (remaining.has(j)) degrees.set(j, degrees.get(j) - 1);
+            if (!remaining.has(j)) continue;
+            const degree = degrees.get(j) - 1;
+            degrees.set(j, degree);
+            push(j, degree);
         }
     };
-    while (remaining.size) {
-        let seed;
-        let bestDegree = -1;
-        for (const i of remaining) {
-            const degree = degrees.get(i);
-            if (degree > bestDegree || (degree === bestDegree && i < seed)) {
-                seed = i;
-                bestDegree = degree;
-            }
-        }
+    while (heap.length) {
+        const {id: seed, degree: bestDegree} = pop();
+        if (!remaining.has(seed) || degrees.get(seed) !== bestDegree) continue;
         if (bestDegree === 0 && minSize > 1) break;
         const candidates = [...(adj.get(seed) || [])]
             .filter((i) => remaining.has(i))

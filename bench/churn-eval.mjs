@@ -51,6 +51,7 @@ for (const fa of fileArgs) {
     const fileRow = db.prepare('SELECT DISTINCT f.path FROM files f WHERE f.path = ? OR f.path LIKE ? ORDER BY length(f.path) ASC LIMIT 1').get(fa, `%/${fa}`);
     if (!fileRow) {
         md += `## ${fa}\n\n_файл не найден в индексе_\n\n`;
+        verdictPass = false;
         continue;
     }
     const path = fileRow.path;
@@ -74,7 +75,7 @@ for (const fa of fileArgs) {
     const q = Math.max(1, Math.floor(counts.length / 4));
     const hot = counts.slice(0, q);
     const cold = counts.slice(-q);
-    const ratioHotCold = mean(cold) > 0 ? mean(hot) / mean(cold) : Infinity;
+    const ratioHotCold = mean(cold) > 0 ? mean(hot) / mean(cold) : mean(hot) > 0 ? Infinity : 0;
     const ratioMaxFile = fch ? mx / fch : null;
     const unknowns = measured.filter((m) => m.status !== 'ok').length;
     const pass = ok.length >= 6 && ratioHotCold >= 3;
@@ -109,4 +110,5 @@ const outPath = `${outDir}/churn-eval.md`;
 writeFileSync(outPath, md);
 console.log(`written ${outPath}`);
 console.log(`VERDICT: ${verdictPass ? 'PASS' : 'FAIL'}`);
+process.exitCode = verdictPass ? 0 : 1;
 for (const r of summaryRows) console.log(`  ${r.file}: file=${r.fileChurn} max=${r.max} median=${r.median} hot/cold=${r.ratioHotCold === Infinity ? 'inf' : r.ratioHotCold}x maxVsFile=${r.maxVsFile} unknown=${r.unknowns} ${r.pass ? 'PASS' : 'FAIL'}`);

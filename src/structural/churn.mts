@@ -8,7 +8,7 @@ import { openIndexDb } from '../core/db.mjs';
 import { createProfileSpan } from '../core/profile.mjs';
 import { projectDir } from '../core/paths.mjs';
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const MAX_CACHE_ENTRIES = 20_000;
 const FILES_PER_GIT_BATCH = 160;
 const processCaches = new Map();
@@ -24,23 +24,30 @@ function runGit(root: string, args, { timeout = 30_000, maxBuffer = 128 * 1024 *
 }
 
 function historyMeta(root: string, metrics = null) {
-    const head = runGit(root, ['rev-parse', '--verify', 'HEAD'], { timeout: 5000, maxBuffer: 1024 * 1024 }, metrics)?.trim();
-    if (!head) return null;
+    const info = runGit(root, ['rev-parse', 'HEAD', '--path-format=absolute', '--git-path', 'shallow'], { timeout: 5000, maxBuffer: 1024 * 1024 }, metrics);
+    if (!info) return null;
+    const split = info.indexOf('\n');
+    if (split < 0) return null;
+    const head = info.slice(0, split).trim();
+    const shallowPath = info.slice(split + 1).replace(/\r?\n$/, '');
+    let boundary = '';
+    try { boundary = readFileSync(shallowPath, 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') return null; }
     const inProcess = processCaches.get(root);
-    if (inProcess?.head === head) return { head, shallow: !!inProcess.shallow, totalCommits: inProcess.totalCommits ?? null };
+    if (inProcess?.head === head && inProcess.boundary === boundary) return { head, boundary, shallow: !!inProcess.shallow, totalCommits: inProcess.totalCommits ?? null };
     // Между CLI-процессами cache уже содержит immutable для HEAD shallow/count metadata: повтору
     // достаточно одного rev-parse вместо трёх git spawn'ов.
     try {
         const persisted = JSON.parse(readFileSync(cacheFile(root), 'utf8'));
-        if (persisted?.version === CACHE_VERSION && persisted.head === head)
-            return { head, shallow: !!persisted.shallow, totalCommits: persisted.totalCommits ?? null };
+        if (persisted?.version === CACHE_VERSION && persisted.head === head && persisted.boundary === boundary)
+            return { head, boundary, shallow: !!persisted.shallow, totalCommits: persisted.totalCommits ?? null };
     } catch {
         // cache ещё нет или он повреждён — метаданные вычисляются ниже
     }
-    const shallowRaw = runGit(root, ['rev-parse', '--is-shallow-repository'], { timeout: 5000, maxBuffer: 1024 * 1024 }, metrics);
+
     const countRaw = runGit(root, ['rev-list', '--count', 'HEAD'], { timeout: 10_000, maxBuffer: 1024 * 1024 }, metrics);
     const totalCommits = Number.parseInt(String(countRaw || '').trim(), 10);
-    return { head, shallow: String(shallowRaw || '').trim() === 'true', totalCommits: Number.isFinite(totalCommits) ? totalCommits : null };
+    return { head, boundary, shallow: Boolean(boundary.trim()), totalCommits: Number.isFinite(totalCommits) ? totalCommits : null };
 }
 
 function cacheFile(root: string) {
@@ -48,18 +55,18 @@ function cacheFile(root: string) {
 }
 
 function emptyCache(meta) {
-    return { version: CACHE_VERSION, head: meta.head, shallow: meta.shallow, totalCommits: meta.totalCommits, entries: {}, files: {} };
+    return { version: CACHE_VERSION, head: meta.head, boundary: meta.boundary, shallow: meta.shallow, totalCommits: meta.totalCommits, entries: {}, files: {} };
 }
 
 function loadCache(root: string, meta) {
     const inProcess = processCaches.get(root);
-    if (inProcess?.head === meta.head) return inProcess;
+    if (inProcess?.head === meta.head && inProcess.boundary === meta.boundary) return inProcess;
     let cache = null;
     const path = cacheFile(root);
     if (existsSync(path)) {
         try {
             const parsed = JSON.parse(readFileSync(path, 'utf8'));
-            if (parsed?.version === CACHE_VERSION && parsed.head === meta.head && parsed.entries && typeof parsed.entries === 'object') cache = parsed;
+            if (parsed?.version === CACHE_VERSION && parsed.head === meta.head && parsed.boundary === meta.boundary && parsed.entries && typeof parsed.entries === 'object') cache = parsed;
         } catch {
             // битый/оборванный cache безопасно перестраивается
         }
@@ -157,9 +164,14 @@ function mapPointBackward(point, hunks, endBias) {
 function applyCommit(trackers, hunks) {
     const sorted = [...hunks].sort((a, b) => a.newStart - b.newStart);
     for (const tracker of trackers) {
+        if (tracker.born) continue;
         if (sorted.some((hunk) => hunkTouchesRange(hunk, tracker.start, tracker.end))) {
             tracker.count++;
             tracker.tracked = true;
+        }
+        if (sorted.some(h => h.oldCount === 0 && h.newCount > 0 && tracker.start >= h.newStart && tracker.end < h.newStart + h.newCount)) {
+            tracker.born = true;
+            continue;
         }
         const start = mapPointBackward(tracker.start, sorted, false);
         const end = mapPointBackward(tracker.end, sorted, true);

@@ -118,7 +118,7 @@ class CudaBackend:
         # inside the partition and their ownership is checked on every forward.
         env = os.environ.copy()
         dll_var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
-        env[dll_var] = os.pathsep.join([str(binary_dir), env.get(dll_var, "")])
+        env[dll_var] = os.pathsep.join([str(binary_dir), *(part for part in env.get(dll_var, "").split(os.pathsep) if part)])
         pool = {"mean": "1", "cls": "2", "last": "3"}[self.cfg["pooling"]]
         self.busy = True
         self.deadline = time.monotonic() + 120

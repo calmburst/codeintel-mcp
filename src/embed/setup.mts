@@ -10,6 +10,17 @@ import { trustedExecutable } from '../core/executables.mjs';
 import { globalDir } from '../core/paths.mjs';
 import { build, managedAssets, modelUrl } from './assets.mjs';
 import { localDefaults, localEmbedder, localProfile } from './local.mjs';
+import type { ChildProcess } from 'node:child_process';
+
+export async function stopSetupChild(child: ChildProcess, closed: Promise<void>, graceMs = 10_000) {
+    if (child.connected) child.send({ type: 'codeintel-stop' }, () => {});
+    if (child.exitCode === null && !child.signalCode && child.pid) {
+        const timer = AbortSignal.timeout(graceMs);
+        await Promise.race([closed, new Promise(done => timer.addEventListener('abort', done, { once: true }))]);
+        if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+    }
+    await closed;
+}
 
 async function verify(file, expected) {
     const hash = createHash('sha256');
@@ -38,7 +49,11 @@ function assertOutsideProject(root: string, directory) {
 export async function unpackManagedRuntime(root: string, assets) {
     assertOutsideProject(root, assets.cache);
     if (!lstatSync(assets.cache).isDirectory()) throw new Error('Некорректный каталог моделей');
-    const dir = mkdtempSync(join(assets.cache, '.service-'));
+    const session = process.connected && process.env.CODEINTEL_RUNTIME_SESSION;
+    if (session && !/^\.service-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(session)) throw new Error('Invalid runtime session');
+    const dir = session ? join(assets.cache, session) : mkdtempSync(join(assets.cache, '.service-'));
+    if (session) mkdirSync(dir, { mode: 0o700 });
+    const close = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     try {
         const file = join(dir, assets.archive);
         copyFileSync(join(assets.cache, assets.archive), file);
@@ -49,8 +64,8 @@ export async function unpackManagedRuntime(root: string, assets) {
         const name = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
         const server = existsSync(join(dir, name)) ? join(dir, name) : join(dir, 'llama-' + build, name);
         if (!lstatSync(server).isFile()) throw new Error('В архиве отсутствует llama-server');
-        return { server, close: () => rmSync(dir, { recursive: true, force: true }) };
-    } catch (err) { rmSync(dir, { recursive: true, force: true }); throw err; }
+        return { server, close };
+    } catch (err) { close(); throw err; }
 }
 
 export async function setupEmbeddings(root: string, cfg: CodeIntelConfig) {
@@ -97,20 +112,25 @@ export async function setupEmbeddings(root: string, cfg: CodeIntelConfig) {
     const log = join(assets.cache, 'service-' + randomUUID() + '.log');
     const fd = openSync(log, 'wx', 0o600);
     const cli = fileURLToPath(new URL('../../bin/codeintel.mjs', import.meta.url));
+    const managedCPU = profile.device === 'cpu' && profile.llamaServer === localDefaults.llamaServer;
+    const launchDir = managedCPU ? join(assets.cache, '.service-' + randomUUID()) : undefined;
     let child;
     try {
         const args = [cli, 'embed_serve', '--root', resolve(root)];
-        if (profile.device === 'cpu' && profile.llamaServer === localDefaults.llamaServer) args.push('--managed-runtime');
+        if (managedCPU) args.push('--managed-runtime');
         child = spawn(process.execPath, args, {
-            cwd: homedir(), env: { ...process.env, CODEINTEL_HOME: home }, detached: true, windowsHide: true, stdio: ['ignore', fd, fd],
+            cwd: homedir(), env: { ...process.env, CODEINTEL_HOME: home, CODEINTEL_RUNTIME_SESSION: launchDir ? basename(launchDir) : '' },
+            detached: true, windowsHide: true, stdio: ['ignore', fd, fd, 'ipc'],
         });
     } finally { closeSync(fd); }
     let failure;
     child.once('error', err => { failure = err; });
+    const closed = new Promise<void>(ok => child.once('close', () => ok()));
     try {
         const until = Date.now() + 180_000;
         do {
             if (await provider.available()) {
+                if (child.connected) child.disconnect();
                 child.unref();
                 return { ready: true, model: profile.model, device: profile.device, url: profile.url, log };
             }
@@ -119,7 +139,8 @@ export async function setupEmbeddings(root: string, cfg: CodeIntelConfig) {
         } while (Date.now() < until);
         throw failure || new Error('Сервис не подтвердил готовность. Журнал: ' + log);
     } catch (error) {
-        if (child.pid && child.exitCode === null && !child.signalCode) child.kill();
+        await stopSetupChild(child, closed);
+        if (launchDir) rmSync(launchDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
         throw error;
     }
 }

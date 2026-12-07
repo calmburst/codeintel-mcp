@@ -69,7 +69,12 @@ test('changing to an unavailable local profile preserves the previous vector tab
     cfg.localEmbedding = { ...cfg.localEmbedding, url };
     await assert.rejects(() => embedRebuild(root, cfg, { lease: false }), { code: 'EMBEDDER_UNAVAILABLE' });
     const after = openIndexDb(root, { embedDim: 8 });
-    try { assert.equal(vectorCount(after), 1); } finally { after.close(); }
+    try {
+        assert.equal(vectorCount(after), 1);
+        const row = after.prepare('SELECT chunk_id,embedding FROM vec_chunks').get();
+        assert.equal(row.chunk_id, 1);
+        assert.deepEqual(Buffer.from(row.embedding), Buffer.from(new Float32Array(8).fill(1).buffer));
+    } finally { after.close(); }
 });
 
 test('local transport verifies the serving profile at probe and embed time and preserves batch order', async t => {

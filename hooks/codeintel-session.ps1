@@ -9,6 +9,7 @@ try {
     $ciArgs = @('hook', '--quick')
     if ($env:CODEINTEL_GATEWAY_AUTOSTART -ne '1') { $ciArgs += '--no-gateway' }
     $out = & codeintel @ciArgs 2>$null
+    if ($LASTEXITCODE -ne 0) { exit 0 }
     $context = ($out -split "`r?`n" | Where-Object { $_ }) -join [Environment]::NewLine
     if ($context) {
         @{ hookSpecificOutput = @{ hookEventName = 'SessionStart'; additionalContext = $context } } | ConvertTo-Json -Depth 5 -Compress

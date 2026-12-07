@@ -181,7 +181,7 @@ test('live-эндпоинт даёт дешёвую liveness без coordinator/
     assert.equal(live.pid, process.pid);
     assert.equal('coordinator' in live, false);
     assert.equal('roots' in live, false);
-    const lock = readGatewayLock();
+    const lock = readGatewayLock(PORT);
     assert.equal(lock.port, PORT);
     assert.equal(lock.pid, process.pid);
 });
@@ -211,7 +211,8 @@ test('singleton: порт занят — второй слушатель пол�
 
 test('stop освобождает ресурсы (порт снова свободен)', async () => {
     await gw.stop();
-    assert.equal(readGatewayLock(), null, 'lock снят');
+    gw = undefined;
+    assert.equal(readGatewayLock(PORT), null, 'lock снят');
     await new Promise((resolve, reject) => {
         const s = createServer();
         s.on('error', reject);
@@ -221,7 +222,8 @@ test('stop освобождает ресурсы (порт снова свобо
     });
 });
 
-test.after(() => {
+test.after(async () => {
+    if (gw) await gw.stop();
     rmSync(HOME, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
 });

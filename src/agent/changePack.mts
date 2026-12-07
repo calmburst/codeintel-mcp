@@ -49,13 +49,13 @@ function parseNameStatusZ(text) {
         const kind = status[0];
         if (kind === 'R' || kind === 'C') {
             const second = tokens[i++];
-            if (second) pairs.push({ beforePath: first.replace(/\\/g, '/'), afterPath: second.replace(/\\/g, '/') });
+            if (second) pairs.push({ beforePath: first, afterPath: second });
         } else if (kind === 'A') {
-            pairs.push({ beforePath: null, afterPath: first.replace(/\\/g, '/') });
+            pairs.push({ beforePath: null, afterPath: first });
         } else if (kind === 'D') {
-            pairs.push({ beforePath: first.replace(/\\/g, '/'), afterPath: null });
+            pairs.push({ beforePath: first, afterPath: null });
         } else {
-            const file = first.replace(/\\/g, '/');
+            const file = first;
             pairs.push({ beforePath: file, afterPath: file });
         }
     }
@@ -79,15 +79,15 @@ function gitScope(root: string, scope, range) {
     if (actualRange) {
         const parts = actualRange.split(/\.{2,3}/);
         let baseRef = parts[0] || 'HEAD';
-        if (actualRange.includes('...') && parts[0] && parts[1]) {
-            baseRef = git(root, ['merge-base', parts[0], parts[1]], { allowFailure: true }).trim() || baseRef;
+        if (actualRange.includes('...')) {
+            baseRef = git(root, ['merge-base', baseRef, parts[1] || 'HEAD']).trim();
         }
         const snapshot = diffSnapshot(root, [actualRange]);
         return {
             scope: 'range',
             range: actualRange,
             baseRef,
-            afterRef: parts[1] || null,
+            afterRef: parts.length > 1 ? parts[1] || 'HEAD' : null,
             files: snapshot.files,
             pairs: snapshot.pairs,
             patch: snapshot.patch,
@@ -118,8 +118,7 @@ function gitScope(root: string, scope, range) {
     }
     const untracked = String(git(root, ['ls-files', '--others', '--exclude-standard', '-z']) || '')
         .split('\0')
-        .filter(Boolean)
-        .map((file) => file.replace(/\\/g, '/'));
+        .filter(Boolean);
     return { scope: 'uncommitted', range: null, baseRef: 'HEAD', files: [...new Set([...snapshot.files, ...untracked])], pairs: snapshot.pairs, untracked: new Set(untracked), patch: snapshot.patch };
 }
 
@@ -916,7 +915,8 @@ export async function changePack(
                 impactItemsOut.push({ file, unavailable: error.message });
             }
         }
-        const tests: ReturnType<typeof affectedPlan> & { complete?: boolean; inconclusive?: boolean; indexSnapshotConsistent?: boolean; analysisNote?: string } = affectedPlan(root, cfg, { changedFiles, changedSymbols, db });
+        const tests: ReturnType<typeof affectedPlan> & { complete?: boolean; inconclusive?: boolean; indexSnapshotConsistent?: boolean; analysisNote?: string } = affectedPlan(root, cfg, { changedFiles, changedSymbols: parsed.symbols, db });
+        tests.changedSymbols = changedSymbols; // Display budget; selection used the full symbol set above.
         tests.complete = analysisComplete && consistency.consistent;
         tests.inconclusive = !tests.complete;
         tests.indexSnapshotConsistent = consistency.consistent;

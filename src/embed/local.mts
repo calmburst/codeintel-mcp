@@ -109,7 +109,9 @@ export function localEmbedder(cfg: CodeIntelConfig) {
                 if (!Array.isArray(v) || v.length !== p.dim || !v.every(Number.isFinite)) {
                     throw new Error('local embed returned an invalid vector');
                 }
-                return Float32Array.from(v);
+                const vector = Float32Array.from(v);
+                if (!vector.every(Number.isFinite)) throw new Error('local embedding exceeds Float32 range');
+                return vector;
             });
         },
     };

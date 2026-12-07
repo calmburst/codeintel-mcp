@@ -18,7 +18,8 @@ const { loadConfig } = await import('../src/core/config.mjs');
 const { getMeta, openIndexDb } = await import('../src/core/db.mjs');
 const { main } = await import('../src/cli.mjs');
 const { reindex } = await import('../src/index/indexer.mjs');
-const { readGatewayLock } = await import('../src/gateway/daemon.mjs');
+const { startGateway, readGatewayLock } = await import('../src/gateway/daemon.mjs');
+const PORT = 7413;
 
 function runHook(root, extraArgs = [], extraEnv = {}) {
     const r = spawnSync(process.execPath, [BIN, 'hook', '--root', root, ...extraArgs], {
@@ -29,8 +30,19 @@ function runHook(root, extraArgs = [], extraEnv = {}) {
 }
 
 test('standalone SessionStart script uses the constant-time quick hook path', () => {
-    const script = readFileSync(SESSION_HOOK, 'utf8');
-    assert.match(script, /@\('hook', '--quick'\)/);
+    const capture = join(HOME, 'hook-args.json');
+    const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
+        function global:codeintel {
+            ConvertTo-Json -InputObject @($args) -Compress | Set-Content -LiteralPath $env:CI_CAPTURE
+            $global:LASTEXITCODE = 0
+            'fixture status'
+        }
+        & $env:CI_SESSION_HOOK
+    `], { encoding: 'utf8', windowsHide: true, env: { ...process.env,
+        CI_CAPTURE: capture, CI_SESSION_HOOK: SESSION_HOOK, CODEINTEL_GATEWAY_AUTOSTART: '0' } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(capture, 'utf8')), ['hook', '--quick', '--no-gateway']);
+    assert.equal(JSON.parse(run.stdout).hookSpecificOutput.additionalContext, 'fixture status');
 });
 
 test('hook: неинициализированный проект → подсказка codeintel init', () => {
@@ -81,8 +93,7 @@ test('hook: авто-старт шлюза-демона (изолированн�
     const root = mkdtempSync(join(tmpdir(), 'ci-m9gw-'));
     writeFileSync(join(root, 'x.mjs'), 'export const x=1;\n');
     await main(['init', '--root', root]);
-    const PORT = '7413';
-    const env = { CODEINTEL_GATEWAY_PORT: PORT, CODEINTEL_NO_SERENA: '1', CODEINTEL_NO_CRG: '1' };
+    const env = { CODEINTEL_GATEWAY_PORT: String(PORT), CODEINTEL_NO_SERENA: '1', CODEINTEL_NO_CRG: '1' };
     const out = runHook(root, [], env);
     assert.match(out, /шлюз-демон не обнаружен — запущен автоматически/);
     // ждём живости шлюза
@@ -90,7 +101,9 @@ test('hook: авто-старт шлюза-демона (изолированн�
     for (let i = 0; i < 60; i++) {
         try {
             const r = await fetch(`http://127.0.0.1:${PORT}/live`, { signal: AbortSignal.timeout(800) });
-            if (r.ok) {
+            const live = r.ok && await r.json();
+            const lock = readGatewayLock(PORT);
+            if (lock && live.ok === true && live.port === PORT && lock.port === PORT && live.pid === lock.pid) {
                 alive = true;
                 break;
             }
@@ -103,26 +116,10 @@ test('hook: авто-старт шлюза-демона (изолированн�
     // повторный hook видит живой шлюз (идемпотентность)
     const out2 = runHook(root, [], env);
     assert.match(out2, /шлюз-демон жив/);
-    // стоп: убить по lock pid
-    const lock = readGatewayLock();
-    if (lock?.pid) {
-        try {
-            process.kill(lock.pid);
-        } catch {
-            /* */
-        }
-    }
     rmSync(root, { recursive: true, force: true });
 });
 
-test.after(() => {
-    const lock = readGatewayLock();
-    if (lock?.pid) {
-        try {
-            process.kill(lock.pid);
-        } catch {
-            /* */
-        }
-    }
+test.after(async () => {
+    if (readGatewayLock(PORT)) await startGateway(['stop'], { port: PORT });
     rmSync(HOME, { recursive: true, force: true });
 });

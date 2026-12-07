@@ -52,11 +52,11 @@ export async function runDrain(options: Record<string, any> = {}) {
             windowsHide: true,
             env: { ...process.env },
         });
-        const entry = { job, child };
+        const entry = { job, child, termAt: null as number | null, forceSent: false };
         active.set(job.jobId, entry);
         started++;
         if (!attachWorker(job.jobId, job.leaseToken, child.pid)) {
-            try { child.kill(); } catch { /* already exited */ }
+            if (child.kill()) entry.termAt = Date.now();
         }
         child.once('error', (error) => {
             failOrRetryJob(job.jobId, job.leaseToken, `worker spawn failed: ${error.message}`);
@@ -79,8 +79,13 @@ export async function runDrain(options: Record<string, any> = {}) {
             }
             for (const entry of active.values()) {
                 const current = getStoredJob(entry.job.root, entry.job.jobId);
-                if (current && TERMINAL.has(current.status) && !entry.child.killed) {
-                    entry.child.kill(entry.job.hardDeadline <= now ? 'SIGKILL' : 'SIGTERM');
+                if (current && TERMINAL.has(current.status) && !entry.forceSent) {
+                    if ((entry.job.hardDeadline != null && entry.job.hardDeadline <= now)
+                        || (entry.termAt !== null && now - entry.termAt >= 1000)) {
+                        entry.forceSent = entry.child.kill('SIGKILL');
+                    } else if (entry.termAt === null && entry.child.kill('SIGTERM')) {
+                        entry.termAt = now;
+                    }
                 }
             }
             let claimed = false;

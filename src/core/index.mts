@@ -41,27 +41,26 @@ export async function indexStatus(root = findProjectRoot(), { refresh = true }: 
         const semanticSymbols = db
             .prepare("SELECT COUNT(*) c FROM symbols WHERE kind IN ('function','method','class','interface','type')")
             .get().c as number;
-        // Count coverage by coordinate-group multiplicity. EXISTS would let two identical
-        // symbol rows share one chunk and falsely report 100%; min(symbols,chunks) cannot.
-        const chunkedSemanticSymbols = db
-            .prepare(
-                `WITH symbol_groups AS (
-                   SELECT file_id,kind,name,end_line,COUNT(*) AS n
-                   FROM symbols
-                   WHERE kind IN ('function','method','class','interface','type') AND end_line IS NOT NULL
-                   GROUP BY file_id,kind,name,end_line
-                 ), chunk_groups AS (
-                   SELECT file_id,kind,symbol_name AS name,end_line,COUNT(*) AS n
-                   FROM chunks
-                   WHERE kind IN ('function','method','class','interface','type')
-                   GROUP BY file_id,kind,symbol_name,end_line
-                 )
-                 SELECT COALESCE(SUM(CASE WHEN c.n IS NULL THEN 0 WHEN c.n < s.n THEN c.n ELSE s.n END),0) AS c
-                 FROM symbol_groups s
-                 LEFT JOIN chunk_groups c
-                   ON c.file_id=s.file_id AND c.kind=s.kind AND c.name=s.name AND c.end_line=s.end_line`,
-            )
-            .get().c as number;
+        // Within each (file, kind, name, end) group a symbol can consume only a chunk
+        // starting at or before it. The largest prefix deficit counts unmatched symbols,
+        // including duplicates, without materializing a symbol × chunk join.
+        const chunkedSemanticSymbols = Number(db.prepare(`
+            WITH events AS (
+                SELECT file_id,kind,name,end_line,start_line,1 AS demand,0 AS supply FROM symbols
+                WHERE kind IN ('function','method','class','interface','type') AND end_line IS NOT NULL AND start_line IS NOT NULL
+                UNION ALL
+                SELECT file_id,kind,symbol_name,end_line,start_line,0,1 FROM chunks
+                WHERE kind IN ('function','method','class','interface','type') AND end_line IS NOT NULL AND start_line IS NOT NULL
+            ), coordinates AS (
+                SELECT file_id,kind,name,end_line,start_line,SUM(demand) AS demand,SUM(supply) AS supply
+                FROM events GROUP BY file_id,kind,name,end_line,start_line
+            ), balances AS (
+                SELECT *, SUM(demand-supply) OVER (PARTITION BY file_id,kind,name,end_line ORDER BY start_line) AS deficit
+                FROM coordinates
+            ), matched AS (
+                SELECT SUM(demand)-MAX(0,MAX(deficit)) AS n FROM balances GROUP BY file_id,kind,name,end_line
+            ) SELECT COALESCE(SUM(n),0) AS c FROM matched
+        `).get().c);
         const missingSymbolChunks = Math.max(0, semanticSymbols - chunkedSemanticSymbols);
         const vectors = vectorInventory(db, { embedderVersion: configuredEmbedderVersion });
         const embeddings = vectors.embeddings;

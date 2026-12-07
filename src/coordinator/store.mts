@@ -84,10 +84,12 @@ export function openCoordinatorDb() {
         try {
             db = openDb(path, { create: true, vec: false });
             if (!schemaReady.has(path)) {
-                db.exec(SCHEMA);
-                const columns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((row) => row.name));
-                if (!columns.has('hard_deadline')) db.exec('ALTER TABLE jobs ADD COLUMN hard_deadline INTEGER');
-                if (!columns.has('progress_json')) db.exec('ALTER TABLE jobs ADD COLUMN progress_json TEXT');
+                tx(db, () => {
+                    db.exec(SCHEMA);
+                    const columns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((row) => row.name));
+                    if (!columns.has('hard_deadline')) db.exec('ALTER TABLE jobs ADD COLUMN hard_deadline INTEGER');
+                    if (!columns.has('progress_json')) db.exec('ALTER TABLE jobs ADD COLUMN progress_json TEXT');
+                });
                 schemaReady.add(path);
             }
             return db;

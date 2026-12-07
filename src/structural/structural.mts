@@ -142,7 +142,7 @@ export async function impact(root: string, target, { crg: crgClient, maxDepth }:
             /* деградация на прямой обход графа */
         }
     }
-    return crg.impact(root, { target, ...(maxDepth ? { maxDepth } : {}) });
+    return crg.impact(root, { target, ...(maxDepth != null ? { maxDepth } : {}) });
 }
 
 // symbols — точные references из serena, если клиент доступен; иначе CRG (definitions) + локальный индекс.

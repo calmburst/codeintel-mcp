@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -13,13 +15,38 @@ test('startup-reindex не смешивает stderr warning с JSON stdout', ()
     assert.match(script, /return \(\$out -join \[Environment\]::NewLine\)/);
 });
 
-test('startup-reindex не пишет success marker после частичных ошибок', () => {
-    const failureGate = script.indexOf('if ($projectFailures -gt 0)');
-    const completed = script.indexOf("Write-Log 'startup reindex completed'");
-    const successMarker = script.indexOf('Set-Content -LiteralPath $LastSuccessFile');
-    assert.ok(failureGate >= 0 && failureGate < completed, 'failure gate стоит до completed');
-    assert.ok(completed < successMarker, 'last-reindex записывается только после completed');
-    assert.match(script, /failed\s*=\s*0/);
+test('startup-reindex не пишет success marker после частичных ошибок', t => {
+    const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'ci-reindex-failure-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const scripts = join(root, 'scripts'), workspace = join(root, 'projects');
+    mkdirSync(scripts);
+    for (const name of ['ok', 'failed']) mkdirSync(join(workspace, name), { recursive: true });
+    for (const file of ['codeintel-reindex-projects.ps1', 'codeintel-path-boundary.ps1']) {
+        copyFileSync(join(here, '..', 'scripts', file), join(scripts, file));
+    }
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
+        function global:codeintel {
+            $global:LASTEXITCODE = 0
+            switch ($args[0]) {
+                'catalog_scan' { '{"scanned":2,"added":0}' }
+                'catalog_list' { @{projects=@(Get-ChildItem -LiteralPath $env:CI_WORKSPACE | ForEach-Object { @{root_path=$_.FullName} })} | ConvertTo-Json -Compress }
+                'index_status' { '{"initialized":true}' }
+                'reindex' {
+                    $name = Split-Path -Leaf $args[$args.IndexOf('--root') + 1]
+                    Add-Content -LiteralPath $env:CI_ATTEMPTS -Value $name
+                    if ($name -eq 'failed') { $global:LASTEXITCODE = 7 } else { '{"scanned":1}' }
+                }
+                default { throw "unexpected command $($args[0])" }
+            }
+        }
+        & $env:CI_SCRIPT -Root $env:CI_WORKSPACE -SkipNames '' -NoEmbed
+        exit $LASTEXITCODE
+    `], { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, CI_SCRIPT: join(scripts, 'codeintel-reindex-projects.ps1'),
+        CI_WORKSPACE: workspace, CI_ATTEMPTS: join(root, 'attempts') } });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.deepEqual(readFileSync(join(root, 'attempts'), 'utf8').trim().split(/\r?\n/).sort(), ['failed', 'ok']);
+    assert.equal(existsSync(join(root, 'logs', 'last-reindex.json')), false);
 });
 
 test('startup-reindex атомарно владеет lock и не удаляет чужой', () => {

@@ -151,9 +151,15 @@ export async function findExisting(root: string, cfg: CodeIntelConfig, { intent,
         scored.sort((a, b) => b.composite - a.composite);
         const top = scored.slice(0, k);
 
-        const topSim = top.length ? +top[0].sim.toFixed(4) : 0;
-        const topLex = top.length ? +top[0].lex.toFixed(4) : 0;
-        const rawVerdict = decideVerdict(topSim, topLex, !!code);
+        const strength = { none: 0, review_candidates: 1, likely: 2, almost_certain: 3 };
+        let best = scored[0];
+        let rawVerdict = best ? decideVerdict(best.sim, best.lex, !!code) : 'none';
+        for (const candidate of scored) {
+            const value = decideVerdict(candidate.sim, candidate.lex, !!code);
+            if (strength[value] > strength[rawVerdict]) { rawVerdict = value; best = candidate; }
+        }
+        const topSim = best ? +best.sim.toFixed(4) : 0;
+        const topLex = best ? +best.lex.toFixed(4) : 0;
         const verdict = !coverage.complete && !['almost_certain', 'likely'].includes(rawVerdict) ? 'unknown' : rawVerdict;
         return {
             mode: coverage.complete ? 'semantic' : 'semantic-partial',
@@ -165,6 +171,7 @@ export async function findExisting(root: string, cfg: CodeIntelConfig, { intent,
             coverage,
             topSim,
             topLex,
+            verdictMatch: best ? { file: best.it.file, symbol: best.it.symbol, line: best.it.line } : null,
             matches: top.map(({ it, sim, lex }) => ({
                 symbol: it.symbol,
                 kind: it.kind,

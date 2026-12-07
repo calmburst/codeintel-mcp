@@ -64,7 +64,7 @@ function loadGraph(db) {
 
 // impact radius — what-may-break (§11.2). Транзитивное reverse-замыкание по CALLS/IMPORTS_FROM/REFERENCES.
 // ОБЯЗАТЕЛЬНАЯ пометка purpose/not_for: это НЕ селектор affected-tests (R7, §13.4).
-export function impact(root: string, { target, maxNodes = 5000 }: { target?: string; maxNodes?: number } = {}) {
+export function impact(root: string, { target, maxNodes = 5000, maxDepth = Infinity }: { target?: string; maxNodes?: number; maxDepth?: number } = {}) {
     if (!crgAvailable(root))
         return { purpose: 'what-may-break', not_for: 'affected-tests', source: 'crg', target, found: false, fileCount: 0, files: [], note: 'граф CRG отсутствует (.code-review-graph/graph.db)' };
     const db = openCrg(root);
@@ -73,18 +73,19 @@ export function impact(root: string, { target, maxNodes = 5000 }: { target?: str
         if (!seeds.length) return { purpose: 'what-may-break', not_for: 'affected-tests', target, found: false, files: [], fileCount: 0 };
         const { qnToFile, reverse } = loadGraph(db);
         const visited = new Set<string>(seeds.map((s) => s.qualified_name));
-        const queue = [...visited];
+        const queue = [...visited].map(qn => ({ qn, depth: 0 }));
         const files = new Set<string>();
         let guard = 0;
-        while (queue.length && guard < maxNodes) {
-            const qn = queue.shift();
+        while (guard < queue.length && guard < maxNodes) {
+            const { qn, depth } = queue[guard];
             guard++;
             const f = qnToFile.get(qn);
             if (f) files.add(f);
+            if (depth >= maxDepth) continue;
             for (const src of reverse.get(qn) || []) {
                 if (!visited.has(src)) {
                     visited.add(src);
-                    queue.push(src);
+                    queue.push({ qn: src, depth: depth + 1 });
                 }
             }
         }

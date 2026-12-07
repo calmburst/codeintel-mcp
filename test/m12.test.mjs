@@ -195,6 +195,8 @@ test('окна только в vec, НЕ в fts (фрагменты не зас�
     const db = openIndexDb(root, { embedDim: cfg.embedDim });
     const winIds = db.prepare("SELECT chunk_id FROM chunks WHERE kind='window'").all().map((r) => r.chunk_id);
     assert.ok(winIds.length >= 1, 'окна записаны в chunks');
+    const vector = db.prepare('SELECT chunk_id FROM vec_chunks WHERE chunk_id=?');
+    assert.ok(winIds.every(id => vector.get(BigInt(id))), 'каждое окно имеет вектор');
     // Ни один window chunk_id не должен присутствовать в fts_chunks.
     const inFts = winIds.filter((id) => db.prepare('SELECT 1 FROM fts_chunks WHERE rowid=?').get(id));
     assert.equal(inFts.length, 0, 'окна отсутствуют в fts_chunks');

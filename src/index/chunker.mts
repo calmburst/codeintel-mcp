@@ -7,7 +7,11 @@ import { chunkPy } from './lang/python.mjs';
 
 // Bump whenever unchanged source files must be re-chunked after a semantic format change.
 // indexer persists this value only after a clean full reconcile.
-export const CHUNKER_VERSION = 6;
+export const CHUNKER_VERSION = 7;
+
+function isFunctionDeclarator(d: ts.VariableDeclaration): d is ts.VariableDeclaration & { name: ts.Identifier; initializer: ts.ArrowFunction | ts.FunctionExpression } {
+    return ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer));
+}
 
 function text(sf, raw, node) {
     return raw.slice(node.getStart(sf), node.getEnd());
@@ -244,7 +248,7 @@ function chunkFileTs(rel: string, raw, sf) {
         } else if (ts.isVariableStatement(node)) {
             let statementLeading = leadingComments(raw, node);
             for (const d of node.declarationList.declarations) {
-                if (d.name && ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) {
+                if (isFunctionDeclarator(d)) {
                     // Statement-level JSDoc belongs to the first emitted function declarator only.
                     // Residual preamble starts at node.getStart(), so this keeps the comment unique.
                     handleFnInit(d.name.text, d, trail, statementLeading);
@@ -265,7 +269,7 @@ function chunkFileTs(rel: string, raw, sf) {
     for (const node of sf.statements) {
         if (ts.isVariableStatement(node)) {
             const fnDecls = node.declarationList.declarations.filter(
-                (d) => d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)),
+                isFunctionDeclarator,
             );
             if (!fnDecls.length) {
                 preamble.push(withLeading(leadingComments(raw, node), text(sf, raw, node)));

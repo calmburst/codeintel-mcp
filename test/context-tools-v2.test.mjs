@@ -410,26 +410,32 @@ test('changePack marks every maxFiles-derived section partial instead of claimin
 
 test('changePack sees interface members, public class fields/arrow properties and anonymous default API', async () => {
     const { root, cfg } = await fixture();
-    write(root, 'contracts.ts', `export interface Api { value: string; run(input: string): string; }
+    const base = `export interface Api { value: string; run(input: string): string; }
 export class Service {
   public value: string = 'old';
   public handler = (input: string): string => input;
 }
 export default function (input: string): string { return input; }
-`);
+`;
+    write(root, 'contracts.ts', base);
     git(root, ['add', 'contracts.ts']);
     git(root, ['-c', 'user.name=CodeIntel Test', '-c', 'user.email=codeintel@example.invalid', 'commit', '-m', 'contract base']);
-    write(root, 'contracts.ts', `export interface Api { value: number; run(input: number): number; }
-export class Service {
-  public value: number = 1;
-  public handler = (input: number): number => input;
-}
-export default function (input: number): number { return input; }
-`);
+    // Test the interface property and method independently; either change must alter Api.
+    for (const [before, after] of [['value: string;', 'value: number;'], ['run(input: string): string;', 'run(input: number): number;']]) {
+        write(root, 'contracts.ts', base.replace(before, after));
+        git(root, ['add', 'contracts.ts']);
+        const pack = await changePack(root, cfg, { scope: 'staged', maxSymbols: 100, budgetChars: 200_000 });
+        const change = pack.contractChanges.signatureChanged.find(item => item.name === 'Api');
+        assert.ok(change);
+        assert.ok(change.before.includes(before.slice(0, -1)) && change.after.includes(after.slice(0, -1)));
+    }
+    write(root, 'contracts.ts', base.replace("public value: string = 'old'", 'public value: number = 1')
+        .replaceAll('(input: string): string => input', '(input: number): number => input')
+        .replace('function (input: string): string', 'function (input: number): number'));
     git(root, ['add', 'contracts.ts']);
     const pack = await changePack(root, cfg, { scope: 'staged', maxSymbols: 100, budgetChars: 200_000 });
-    for (const name of ['Api', 'value', 'handler', 'default']) {
-        assert.ok(pack.contractChanges.signatureChanged.some((item) => item.name === name), `${name} contract must change`);
+    for (const [name, trail] of [['value', 'class Service'], ['handler', 'class Service'], ['default', null]]) {
+        assert.ok(pack.contractChanges.signatureChanged.some(item => item.name === name && item.trail === trail), `${trail}.${name} contract must change`);
     }
     rmSync(root, { recursive: true, force: true });
 });

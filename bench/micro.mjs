@@ -1,15 +1,17 @@
 // Микробенч KNN, FTS5, полного поиска и L0 check_status на подготовленном индексе.
 import { loadConfig } from '../src/core/config.mjs';
-import { openIndexDb } from '../src/core/db.mjs';
+import { openDb, openIndexDb } from '../src/core/db.mjs';
+import { backup } from 'node:sqlite';
 import { knn, vectorCount } from '../src/search/vector.mjs';
 import { ftsSearch } from '../src/search/fts.mjs';
 import { search } from '../src/search/hybrid.mjs';
 import { getEmbedder } from '../src/embed/embedder.mjs';
 import { putResult } from '../src/checks/cache.mjs';
-import { checkStatusL0 } from '../src/checks/policy.mjs';
+import { checkStatusL0, runnerVersion } from '../src/checks/policy.mjs';
 import { diag, Severity } from '../src/checks/normalize.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 
 const root = resolve(process.argv[2] || process.cwd());
 const out = resolve(process.argv[3] || resolve(root, 'debug_logs/codeintel-bench/micro-latency.json'));
@@ -76,14 +78,26 @@ for (let i = 0; i < 18; i++) {
 }
 
 // L0 check_status: заполняем одну запись, замеряем PK-lookup
-const tgt = db.prepare("SELECT path FROM files WHERE path LIKE '%.mjs' LIMIT 1").get().path;
-putResult(db, root, { target: tgt, checkType: 'eslint', runnerVersion: '9', diagnostics: [diag({ source: 'eslint', file: tgt, severity: Severity.Warning, message: 'x' })], ttlMs: cfg.checkTtlMs });
-db.close();
 const L = [];
-for (let i = 0; i < 60; i++) {
-    const s = performance.now();
-    checkStatusL0(root, cfg, tgt);
-    L.push(performance.now() - s);
+const scratch = mkdtempSync(join(tmpdir(), 'codeintel-micro-'));
+let copy;
+try {
+    const copyPath = join(scratch, 'index.db');
+    await backup(db, copyPath);
+    copy = openDb(copyPath);
+    const tgt = copy.prepare("SELECT path FROM files ORDER BY path LIMIT 1").get()?.path;
+    if (!tgt) throw new Error('L0 benchmark needs an indexed target');
+    putResult(copy, root, { target: tgt, checkType: 'eslint', runnerVersion: runnerVersion(root, 'eslint', tgt), diagnostics: [diag({ source: 'eslint', file: tgt, severity: Severity.Warning, message: 'x' })], ttlMs: cfg.checkTtlMs });
+    for (let i = 0; i < 60; i++) {
+        const s = performance.now();
+        const status = checkStatusL0(root, cfg, tgt, copy);
+        L.push(performance.now() - s);
+        if (status.checks.eslint?.status !== 'warning') throw new Error('L0 benchmark missed the seeded result');
+    }
+} finally {
+    copy?.close();
+    db.close();
+    rmSync(scratch, { recursive: true, force: true });
 }
 
 const result = {

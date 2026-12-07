@@ -58,8 +58,9 @@ function testedBySupplement(root: string, changedFiles) {
     }
 }
 
-function normalizeFile(file) {
-    return String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+export function normalizeFile(file) {
+    const path = String(file || '');
+    return (process.platform === 'win32' ? path.replace(/\\/g, '/') : path).replace(/^\.\//, '');
 }
 
 function normalizeSymbol(value) {

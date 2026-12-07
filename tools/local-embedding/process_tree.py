@@ -156,5 +156,11 @@ if __name__ == "__main__":
             # EOF may mean the owner died. No other process is guaranteed to escalate.
             os.killpg(os.getpgrp(), signal.SIGKILL)
         threading.Thread(target=watch_owner, daemon=True).start()
-    sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+    try:
+        code = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    finally:
+        if os.name != "nt":
+            # The direct launcher can exit while descendants remain in our private session.
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+    sys.exit(code)

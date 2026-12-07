@@ -277,7 +277,9 @@ export async function doctor(root: string, cfg: CodeIntelConfig, { file, symbol,
             if (found.mode === 'hybrid-partial') explanations.push({ code: 'query-vector-partial', message: 'vector branch использовал только активную часть индекса; отрицательный результат неполон' });
         }
         if (lastIndexErrors.length && !rel) explanations.push({ code: 'last-index-errors', message: `последний reconcile зафиксировал ${lastIndexErrors.length} ошибок`, details: lastIndexErrors.slice(0, 20) });
-        if (result.graph.available && (result.graph.nodes === 0 || result.graph.stale)) {
+        if (result.graph.available && result.graph.readable === false) {
+            explanations.push({ code: 'graph-unreadable', message: result.graph.error || 'Не удалось прочитать CRG' });
+        } else if (result.graph.available && (result.graph.nodes === 0 || result.graph.stale)) {
             explanations.push({ code: 'graph-stale', message: result.graph.nodes === 0 ? 'CRG существует, но не содержит nodes' : `CRG старее исходников на ${result.graph.staleByMin} мин` });
         }
         result.ok = explanations.length === 0;

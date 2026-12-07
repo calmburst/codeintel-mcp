@@ -138,12 +138,15 @@ test('legacy window hash re-key сохраняет byte-identical embedding вм
     let db = openIndexDb(root, { embedDim: cfg.embedDim });
     const before = db.prepare("SELECT chunk_id,chunk_hash FROM chunks WHERE kind='window' ORDER BY chunk_id LIMIT 1").get();
     assert.ok(before);
+    const vectorBytes = db => Buffer.from(db.prepare('SELECT embedding FROM vec_chunks WHERE chunk_id=?').get(BigInt(before.chunk_id)).embedding);
+    const saved = vectorBytes(db);
     db.prepare('UPDATE chunks SET chunk_hash=? WHERE chunk_id=?').run(`legacy-${before.chunk_id}`, before.chunk_id);
     db.close();
 
     reindex(root, cfg, { onChangedFile: buildChunkWriter(cfg), full: true });
     db = openIndexDb(root, { embedDim: cfg.embedDim });
     const after = db.prepare('SELECT chunk_id,chunk_hash,embedder_version FROM chunks WHERE chunk_id=?').get(before.chunk_id);
+    assert.deepEqual(vectorBytes(db), saved);
     assert.equal(Number(after.chunk_id), Number(before.chunk_id));
     assert.notEqual(after.chunk_hash, `legacy-${before.chunk_id}`);
     assert.equal(after.embedder_version, `hash:${cfg.embedDim}`);
@@ -359,7 +362,7 @@ test('bounded embedPending advances beyond a rejected input on the next pass', a
     t.after(() => { globalThis.fetch = originalFetch; });
     let firstInput;
     globalThis.fetch = async (url, opts) => {
-        if (String(url).endsWith('/api/version')) return Response.json({ version: 'test' });
+        if (String(url).endsWith('/api/show')) return Response.json({ version: 'test' });
         const { input } = JSON.parse(opts.body);
         firstInput ??= input[0];
         if (input.includes(firstInput)) return new Response('input length exceeds maximum context length', { status: 400 });
@@ -382,7 +385,7 @@ test('embedPending retains completed vectors and stops after one system failure'
     let failEmbed = false;
     let failedRequests = 0;
     globalThis.fetch = async (url, options = {}) => {
-        if (String(url).endsWith('/api/version')) return new Response(JSON.stringify({ version: 'test' }), { status: 200 });
+        if (String(url).endsWith('/api/show')) return new Response(JSON.stringify({ version: 'test' }), { status: 200 });
         if (String(url).endsWith('/api/embed')) {
             if (failEmbed) {
                 failedRequests++;
@@ -451,7 +454,7 @@ test('embedRebuild publishes a complete generation only after all batches succee
     let fail = true;
     let malformed = false;
     globalThis.fetch = async (url, opts) => {
-        if (String(url).endsWith('/api/version')) return new Response('{}');
+        if (String(url).endsWith('/api/show')) return new Response('{}');
         calls++;
         if (calls === 2) {
             assert.deepEqual(snapshot(), before);
@@ -491,11 +494,11 @@ test('embedRebuild publishes a complete generation only after all batches succee
 
 test('query embeddings имеют LRU cache и single-flight', async () => {
     const originalFetch = globalThis.fetch;
-    let versionCalls = 0;
+    let showCalls = 0;
     let embedCalls = 0;
     globalThis.fetch = async (url, options = {}) => {
-        if (String(url).endsWith('/api/version')) {
-            versionCalls++;
+        if (String(url).endsWith('/api/show')) {
+            showCalls++;
             return new Response(JSON.stringify({ version: 'test' }), { status: 200 });
         }
         if (String(url).endsWith('/api/embed')) {
@@ -521,7 +524,7 @@ test('query embeddings имеют LRU cache и single-flight', async () => {
         assert.deepEqual([...b[0]], [1, 0, 0, 0]);
         assert.deepEqual([...c[0]], [1, 0, 0, 0]);
         assert.equal(embedCalls, 1, 'параллельный дубль и cache hit не вызывают Ollama повторно');
-        assert.equal(versionCalls, 1, 'availability probe объединён single-flight и кеширован коротким TTL');
+        assert.equal(showCalls, 1, 'availability probe объединён single-flight и кеширован коротким TTL');
     } finally {
         globalThis.fetch = originalFetch;
     }

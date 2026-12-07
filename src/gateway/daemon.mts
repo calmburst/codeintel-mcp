@@ -8,7 +8,8 @@
 // аргумента root в tools/call либо HTTP-заголовка X-Codeintel-Root (его проставляет per-project
 // .codex/config.toml/.mcp.json); фолбэк — root, с которым стартовал демон.
 import { createServer } from 'node:http';
-import { writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server, createMcpHandler, specTypeSchemas } from '@modelcontextprotocol/server';
@@ -23,7 +24,13 @@ import { log } from '../core/log.mjs';
 import { coordinatorStatus, kickDrainWorker } from '../checks/jobManager.mjs';
 
 const BIN_DIR = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), 'bin');
-const lockPath = () => join(globalDir(), 'gateway.json');
+const lockPath = (port: number) => join(globalDir(), `gateway-${port}.json`);
+
+function gatewayPort(explicit?: number) {
+    const port = Number(explicit ?? process.env.CODEINTEL_GATEWAY_PORT ?? loadUserConfig().gatewayPort ?? 7077);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid gateway port');
+    return port;
+}
 
 // Эвикция простаивающих федераций (мс). Дефолтный root не эвиктится. unref-таймер не держит процесс.
 const IDLE_TTL_MS = Number(process.env.CODEINTEL_GATEWAY_IDLE_MS || 30 * 60 * 1000);
@@ -31,11 +38,6 @@ const DEGRADED_RETRY_MS = Number(process.env.CODEINTEL_GATEWAY_RETRY_MS || 60 * 
 
 function resolveRoot(root: string) { return canonicalProjectRoot(root).rootPath; }
 function rootKey(root: string) { return canonicalProjectRoot(root).rootKey; }
-
-// Жив ли процесс с данным pid (для валидации lock и singleton).
-function pidAlive(pid) {
-    try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
 
 // Read-only федерация (DESIGN-инвариант: «фасад ОБОРАЧИВАЕТ serena/CRG read-only, не замещает»).
 // Мутирующие/побочно-эффектные инструменты НЕ экспонируем агенту — символьные правки идут через
@@ -181,20 +183,20 @@ function deniedTool() {
     return { content: [{ type: 'text', text: 'Инструмент не разрешён настройками шлюза' }], isError: true };
 }
 
-function makeFederatedServer(loadFederation, globalTools, tools) {
+function makeFederatedServer(withFederation, globalTools, tools) {
     const server = new Server({ name: 'codeintel-gateway', version: '0.2.0' }, { capabilities: { tools: {} } });
-    server.setRequestHandler('tools/list', async () => {
-        const fed = await loadFederation();
-        return { tools: fed.tools.filter(tool => toolPermitted(tool.name, undefined, globalTools, tools)) };
-    });
+    server.setRequestHandler('tools/list', async () => withFederation(fed => ({
+        tools: fed.tools.filter(tool => toolPermitted(tool.name, undefined, globalTools, tools)),
+    })));
     server.setRequestHandler('tools/call', async (req) => {
         const { name, arguments: args } = req.params;
         if (!toolPermitted(name, args, globalTools, tools)) return deniedTool();
-        const fed = await loadFederation();
-        const route = fed.route.get(name);
-        if (!route) return deniedTool();
-        const { root: _root, ...scoped } = args || {};
-        return route.client.callToolRaw(name, route.utility ? { ...scoped, root: fed.root } : scoped, route);
+        return withFederation(fed => {
+            const route = fed.route.get(name);
+            if (!route) return deniedTool();
+            const { root: _root, ...scoped } = args || {};
+            return route.client.callToolRaw(name, route.utility ? { ...scoped, root: fed.root } : scoped, route);
+        });
     });
     return server;
 }
@@ -261,41 +263,77 @@ function respondError(res, status, message) {
     res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 }
 
-function writeLock(port, root: string, roots) {
+function writeLock(port: number, root: string, instance: string) {
     const d = globalDir();
     if (!existsSync(d)) mkdirSync(d, { recursive: true });
-    writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, port, project: root, roots: roots || [root], startedAt: Date.now() }, null, 2));
+    const path = lockPath(port);
+    const tmp = path + '.' + instance + '.tmp';
+    try {
+        writeFileSync(tmp, JSON.stringify({ pid: process.pid, port, instance, project: root, roots: [root], startedAt: Date.now() }, null, 2), { flag: 'wx', mode: 0o600 });
+        renameSync(tmp, path);
+    } finally { rmSync(tmp, { force: true }); }
 }
 
-// Чтение lock с ВАЛИДАЦИЕЙ liveness: протухший lock (мёртвый pid) трактуется как «демона нет».
-export function readGatewayLock() {
-    if (!existsSync(lockPath())) return null;
+// Discovery data is not proof of liveness or authority to signal the recorded PID.
+export function readGatewayLock(selectedPort?: number | string) {
+    const port = gatewayPort(selectedPort == null ? undefined : Number(selectedPort));
     try {
-        const lock = JSON.parse(readFileSync(lockPath(), 'utf8'));
-        if (lock?.pid && !pidAlive(lock.pid)) return null;
-        return lock;
+        const lock = JSON.parse(readFileSync(lockPath(port), 'utf8'));
+        return lock?.port === port && typeof lock.instance === 'string' && lock.instance.length === 36 ? lock : null;
     } catch {
         return null;
     }
 }
 
+function controlProof(token: string, port: number, instance: string, action: string, nonce: string) {
+    return createHmac('sha256', token).update(JSON.stringify(['codeintel-gateway-v1', port, instance, action, nonce])).digest('hex');
+}
+
+function validProof(actual: string | null, expected: string) {
+    return typeof actual === 'string' && /^[a-f0-9]{64}$/.test(actual) && timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
+}
+
+async function controlRequest(lock, stop: boolean) {
+    if (!lock) return false;
+    const token = serviceToken('gateway');
+    if (!token) return false;
+    const nonce = randomUUID();
+    const proof = (action: string) => controlProof(token, lock.port, lock.instance, action, nonce);
+    try {
+        const url = `http://127.0.0.1:${lock.port}`;
+        const headers = { 'x-codeintel-nonce': nonce };
+        const live = await fetch(url + '/live', { method: 'HEAD', headers, redirect: 'error', signal: AbortSignal.timeout(2000) });
+        if (!live.ok || !validProof(live.headers.get('x-codeintel-proof'), proof('live'))) return false;
+        if (!stop) return true;
+        const response = await fetch(url + '/stop', { method: 'POST', headers: { ...headers, 'x-codeintel-proof': proof('stop') },
+            redirect: 'error', signal: AbortSignal.timeout(3000) });
+        return response.ok && validProof(response.headers.get('x-codeintel-proof'), proof('stopping'));
+    } catch { return false; }
+}
+
+export function verifyGatewayLock(lock) { return controlRequest(lock, false); }
+
 // Запуск демона. argv: [] (start) | ['status'] | ['stop']. opts (для тестов/программно):
 // { root, port, downstreams: [{name,command,args,env}], watch }.
 // opts.downstreams задаёт федерацию ДЕФОЛТНОГО root (используется тестами и обратной совместимостью).
-export async function startGateway(argv = [], opts: Record<string, any> = {}) {
-    const cmd = argv[0];
+export async function startGateway(argv: string[] = [], opts: Record<string, any> = {}) {
+    let cmd = 'start', selectedPort = opts.port;
+    for (let i = 0; i < argv.length; i++) {
+        if (argv[i] === '--port') selectedPort = Number(argv[++i]);
+        else if (['start', 'status', 'stop'].includes(argv[i])) cmd = argv[i];
+        else throw new Error('usage: codeintel-gateway [start|status|stop] [--port PORT]');
+    }
+    const port = gatewayPort(selectedPort);
     if (cmd === 'status') {
-        const lock = readGatewayLock();
-        process.stdout.write(JSON.stringify({ running: !!lock, lock }, null, 2) + '\n');
+        const lock = readGatewayLock(port);
+        const running = await verifyGatewayLock(lock);
+        process.stdout.write(JSON.stringify({ running, lock: running ? lock : null }, null, 2) + '\n');
         return;
     }
     if (cmd === 'stop') {
-        const lock = readGatewayLock();
-        if (lock?.pid) {
-            try { process.kill(lock.pid); } catch { /* уже мёртв */ }
-        }
-        if (existsSync(lockPath())) rmSync(lockPath());
-        process.stdout.write('gateway stopped\n');
+        const lock = readGatewayLock(port);
+        if (lock && !await controlRequest(lock, true)) throw new Error('gateway instance could not be verified or stopped');
+        process.stdout.write(lock ? 'gateway stop accepted\n' : 'gateway not running\n');
         return;
     }
 
@@ -303,8 +341,7 @@ export async function startGateway(argv = [], opts: Record<string, any> = {}) {
     const defaultRoot = resolveRoot(resolve(opts.root || process.env.CODEINTEL_PROJECT || findProjectRoot(process.cwd())));
     if (!isDir(defaultRoot)) throw new Error('gateway default root must be a directory');
     const defaultKey = rootKey(defaultRoot);
-    const port = Number(opts.port || process.env.CODEINTEL_GATEWAY_PORT || user.gatewayPort || 7077);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid gateway port');
+    const instance = randomUUID();
     const configuredRoots = opts.allowedRoots ?? (process.env.CODEINTEL_GATEWAY_ROOTS
         ? JSON.parse(process.env.CODEINTEL_GATEWAY_ROOTS) : user.gatewayRoots ?? []);
     if (!Array.isArray(configuredRoots) || !configuredRoots.every(root => typeof root === 'string' && isAbsolute(root) && isDir(root))) {
@@ -338,6 +375,7 @@ export async function startGateway(argv = [], opts: Record<string, any> = {}) {
     // Карта федераций по root + защита от гонок при ленивом параллельном построении.
     const federations = new Map();
     const building = new Map();
+    const active = new Map<string, number>();
     let stopping = false;
 
     function downstreamsFor(root: string, identity) {
@@ -397,6 +435,22 @@ export async function startGateway(argv = [], opts: Record<string, any> = {}) {
         }
         // Liveness намеренно не читает SQLite и не опрашивает downstream-процессы. Supervisor
         // должен отличать живой event loop от более дорогой диагностической сводки /health.
+        if ((req.url === '/live' && req.method === 'HEAD') || (req.url === '/stop' && req.method === 'POST')) {
+            const nonce = req.headersDistinct['x-codeintel-nonce'];
+            if (nonce?.length !== 1 || !/^[a-f0-9-]{36}$/.test(nonce[0])) return respondError(res, 400, 'invalid control nonce');
+            const proof = (action: string) => controlProof(token, port, instance, action, nonce[0]);
+            if (req.url === '/stop') {
+                const supplied = req.headersDistinct['x-codeintel-proof'];
+                if (supplied?.length !== 1 || !validProof(supplied[0], proof('stop'))) return respondError(res, 403, 'gateway control request denied');
+                res.writeHead(202, { connection: 'close', 'cache-control': 'no-store', 'x-codeintel-proof': proof('stopping') });
+                res.end();
+                void stop().catch(e => log.error('gateway stop failed', e));
+            } else {
+                res.writeHead(200, { 'cache-control': 'no-store', 'x-codeintel-proof': proof('live') });
+                res.end();
+            }
+            return;
+        }
         if (req.url === '/live' && req.method === 'GET') {
             res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             res.end(JSON.stringify({
@@ -457,11 +511,23 @@ export async function startGateway(argv = [], opts: Record<string, any> = {}) {
                     return fed;
                 }
                 catch (e) {
-                    log.error(`не удалось поднять федерацию для root=${reqRoot.rootPath}: ${e.message}`);
+                    log.error(`ошибка федерации root=${reqRoot.rootPath}: ${e.message}`);
                     throw new Error('federation unavailable');
                 }
             };
-            try { await toNodeHandler(createMcpHandler(() => makeFederatedServer(loadFederation, client.globalTools, client.tools)))(req, res, body); }
+            const withFederation = async (run) => {
+                const key = reqRoot.rootKey;
+                active.set(key, (active.get(key) || 0) + 1);
+                try {
+                    return await run(await loadFederation());
+                } finally {
+                    const count = active.get(key) - 1;
+                    if (count) active.set(key, count); else active.delete(key);
+                    const current = federations.get(key);
+                    if (current) current.lastUsed = Date.now();
+                }
+            };
+            try { await toNodeHandler(createMcpHandler(() => makeFederatedServer(withFederation, client.globalTools, client.tools)))(req, res, body); }
             catch {
                 if (res.headersSent) res.destroy();
                 else return respondError(res, 500, 'MCP request failed');
@@ -471,17 +537,13 @@ export async function startGateway(argv = [], opts: Record<string, any> = {}) {
         return respondError(res, 405, 'method not allowed');
     });
 
-    http.on('error', (e: NodeJS.ErrnoException) => {
-        if (e.code === 'EADDRINUSE') {
-            log.info(`шлюз уже запущен на порту ${port} — второй экземпляр не поднимаем (singleton)`);
-            process.exit(0);
-        }
-        log.error(e);
-        process.exit(1);
+    await new Promise<void>((resolve, reject) => {
+        http.once('error', reject);
+        http.listen(port, '127.0.0.1', () => { http.off('error', reject); resolve(); });
     });
-
-    await new Promise<void>((resolve) => http.listen(port, '127.0.0.1', resolve));
-    writeLock(port, defaultRoot, [...federations.values()].map((f) => f.root));
+    try { writeLock(port, defaultRoot, instance); }
+    catch (error) { await new Promise<void>(resolve => http.close(() => resolve())); throw error; }
+    http.on('error', e => log.error('gateway HTTP error', e));
     kickDrainWorker();
     log.info(`шлюз-демон слушает http://127.0.0.1:${port}/mcp (дефолтный проект ${defaultRoot}); инструментов: ${[...federations.values()][0]?.tools.length ?? 0}`);
 
@@ -491,30 +553,35 @@ export async function startGateway(argv = [], opts: Record<string, any> = {}) {
     coordinatorTimer.unref();
 
     // Idle-эвикция простаивающих федераций (кроме дефолтной) — освобождает serena/CRG неиспользуемых репо.
+    const idleMs = opts.idleMs ?? IDLE_TTL_MS;
     const evictTimer = setInterval(async () => {
         const now = Date.now();
         for (const [key, fed] of federations) {
-            if (key === defaultKey) continue;
-            if (now - fed.lastUsed > IDLE_TTL_MS) {
+            if (key === defaultKey || active.has(key)) continue;
+            if (now - fed.lastUsed > idleMs) {
                 federations.delete(key);
-                log.info(`эвикция простаивающей федерации root=${fed.root} (idle > ${Math.round(IDLE_TTL_MS / 60000)}м); активных root: ${federations.size}`);
+                log.info(`эвикция простаивающей федерации root=${fed.root} (idle > ${idleMs}мс); активных root: ${federations.size}`);
                 await closeFederation(fed);
             }
         }
-    }, 60 * 1000);
+    }, Math.max(1, Math.min(60 * 1000, idleMs)));
     evictTimer.unref();
 
     // Программная остановка (без process.exit) — корректное освобождение ресурсов (§7.1a/R15).
-    const stop = async () => {
+    let shutdown: Promise<void>;
+    const stop = () => shutdown ??= close();
+    const close = async () => {
         stopping = true;
+        process.removeListener('SIGINT', onSignal);
+        process.removeListener('SIGTERM', onSignal);
         clearInterval(evictTimer);
         clearInterval(coordinatorTimer);
         await Promise.allSettled([...building.values()]);
         for (const fed of federations.values()) await closeFederation(fed);
         federations.clear();
         building.clear();
-        if (existsSync(lockPath())) rmSync(lockPath());
-        await new Promise((resolve) => http.close(resolve));
+        if (readGatewayLock(port)?.instance === instance) rmSync(lockPath(port), { force: true });
+        await new Promise<void>(resolve => http.close(() => resolve()));
     };
     const onSignal = async () => {
         log.info('остановка шлюза: освобождаю ресурсы');

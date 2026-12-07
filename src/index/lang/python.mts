@@ -275,18 +275,20 @@ function buildTree(logical) {
 
     for (const ll of logical) {
         if (ll.kind === 'blank') continue;
+        if (ll.kind === 'comment') {
+            // Comments do not dedent Python code. Extend only declarations containing the comment.
+            for (const { indent, node } of stack) {
+                if (indent < ll.indent && (node.bodyIndent === undefined || ll.indent <= node.bodyIndent))
+                    node.bodyEnd = Math.max(node.bodyEnd, ll.end);
+            }
+            continue;
+        }
         while (stack.length && stack[stack.length - 1].indent >= ll.indent) stack.pop();
         const parent = stack.length ? stack[stack.length - 1].node : null;
         // Отступ прямого тела узла = отступ его ПЕРВОГО реального потомка. Нужен, чтобы отличать
         // прямые члены (def/поля на bodyIndent) от вложенных в class-level if/try/else (глубже).
         if (parent && parent.bodyIndent === undefined && ll.kind !== 'comment') parent.bodyIndent = ll.indent;
 
-        if (ll.kind === 'comment') {
-            // продлеваем блок in-body комментарием, но НЕ over-indented (отбит глубже тела) — иначе
-            // случайный комментарий между сиблингами завышает endLine предыдущего узла (#review).
-            if (!parent || parent.bodyIndent === undefined || ll.indent <= parent.bodyIndent) extend(ll.end);
-            continue; // pending НЕ сбрасываем (комментарий допустим между @deco и def)
-        }
         if (ll.kind === 'decorator') {
             extend(ll.end);
             pending.push(ll);

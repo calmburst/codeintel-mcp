@@ -11,6 +11,33 @@ from process_tree import OwnedProcess
 
 class ProcessTreeTest(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Windows uses kill-on-close Job objects")
+    def test_early_launcher_exit_does_not_leave_a_descendant(self):
+        worker = ("import pathlib,socket,sys,time; s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(1); "
+                  "pathlib.Path(sys.argv[1]).write_text(str(s.getsockname()[1])); time.sleep(20)")
+        launcher = ("import pathlib,subprocess,sys,time; p=pathlib.Path(sys.argv[2]); "
+                    "subprocess.Popen([sys.executable,'-c',sys.argv[1],str(p)]); "
+                    "\nwhile not p.exists() or not p.stat().st_size: time.sleep(.01)")
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / 'port'
+            tree = OwnedProcess([sys.executable, '-c', launcher, worker, str(marker)], os.environ.copy())
+            try:
+                tree.process.wait(timeout=5)
+                port = int(marker.read_text())
+                tree.process.stdin.close()
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        with socket.socket() as probe:
+                            probe.bind(('127.0.0.1', port))
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            self.fail('descendant still listening after launcher exit')
+                        time.sleep(.025)
+            finally:
+                tree.close()
+
+    @unittest.skipIf(os.name == "nt", "Windows uses kill-on-close Job objects")
     def test_owner_eof_stops_the_whole_private_session(self):
         worker = (
             "import os,pathlib,signal,socket,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "

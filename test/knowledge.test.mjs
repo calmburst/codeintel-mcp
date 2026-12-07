@@ -63,11 +63,25 @@ const searchHit = (unit) => ({ ...unit, scope: 'project', score: 0.03, anchors: 
 const anchorHit = (unit, tier = 0) => ({ ...unit, priority: 0.8, symbols: ['pickStableJson'], tier });
 
 test('malformed or oversized Notepad response preserves code and other sources', async () => {
-    for (const payload of [null, { results: {} }, { results: [null] }, 'a'.repeat(1024 * 1024 + 1)]) {
+    for (const payload of [null, { results: {} }, { results: [null] }]) {
         stubNotepad({ '/kb/search': () => [200, payload], '/kb/anchored': () => [200, { units: [anchorHit(seam)] }] });
         const out = await knowledge(ROOT, CFG, { query: 'pickStableJson', k: 2 });
         assert.ok(out.code.length && out.degraded);
         assert.deepEqual(out.notes.map(note => note.key), ['seam:2']);
+    }
+});
+
+test('valid Notepad JSON only degrades when the response crosses the byte cap', async () => {
+    const response = JSON.stringify({ results: [searchHit({ ...seam, key: 'within-limit' })] });
+    for (const oversized of [false, true]) {
+        stubNotepad({
+            '/kb/search': () => [200, oversized ? response.padEnd(1024 * 1024 + 1, ' ') : response],
+            '/kb/anchored': () => [200, { units: [anchorHit(seam)] }],
+        });
+        const out = await knowledge(ROOT, CFG, { query: 'pickStableJson', k: 2 });
+        assert.ok(out.code.length && out.notes.some(n => n.key === seam.key));
+        assert.equal(out.notes.some(n => n.key === 'within-limit'), !oversized);
+        assert.equal(Boolean(out.degraded), oversized);
     }
 });
 

@@ -54,7 +54,7 @@ export function parseArgs(argv: readonly string[]) {
         if (a.startsWith('--')) {
             const key = a.slice(2);
             const next = argv[i + 1];
-            if (next === undefined || next.startsWith('--')) {
+            if (key === 'json' || key === 'help' || next === undefined || next.startsWith('--')) {
                 opts[key] = true;
             } else {
                 opts[key] = next;

@@ -90,8 +90,12 @@ test('duplicates: top-K graph sparse, families disjoint, production/test scope e
     assert.equal(new Set(members).size, members.length, 'схлопнутые семейства не пересекаются');
 
     const production = findDuplicates(root, cfg, { threshold: 0.82, minLen: 20, candidateK: 4, scope: 'production' });
+    const hasPair = (result, a, b) => result.clusters.some(({ members }) =>
+        [a, b].every(file => members.some(member => member.loc.startsWith(file + ':'))));
+    assert.ok(hasPair(production, 'src/a.mjs', 'src/b.mjs'));
     assert.ok(production.clusters.flatMap((x) => x.members).every((member) => !/test\//.test(member.loc)), 'production исключает тесты и фикстуры');
     const tests = findDuplicates(root, cfg, { threshold: 0.82, minLen: 20, candidateK: 4, scope: 'test' });
+    assert.ok(hasPair(tests, 'test/a.test.mjs', 'test/b.test.mjs'));
     assert.ok(tests.scannedChunks >= 2 && tests.clusters.flatMap((x) => x.members).every((member) => /test\//.test(member.loc)), 'test scope изолирован');
     rmSync(root, { recursive: true, force: true });
 });

@@ -8,7 +8,8 @@ import { coverageAffectedDetailed, coverageMatrixSize } from '../checks/coverage
 const WEB_PREFIX = 'apps/web/';
 
 function normalizeFile(file) {
-    return String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    const path = String(file || '');
+    return (process.platform === 'win32' ? path.replace(/\\/g, '/') : path).replace(/^\.\//, '');
 }
 
 function mergeReason(map, test, reason) {

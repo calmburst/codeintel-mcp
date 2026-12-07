@@ -338,7 +338,7 @@ async function embedPendingUnlocked(root: string, cfg: CodeIntelConfig, { limit,
         onProgress?.({ completed: 0, total: pendingIds.length, activeVersion: active });
         const isolation = { remaining: EMBED_BATCH };
         const prep = (c) => embedText(c).slice(0, cfg.embedCharCap || 6000);
-        const setVer = db.prepare('UPDATE chunks SET embedder_version=? WHERE chunk_id=?');
+        const setVer = db.prepare('UPDATE chunks SET embedder_version=? WHERE chunk_id=? AND chunk_hash=?');
         let done = 0;
         let attempted = 0;
         let deferred = false;
@@ -362,8 +362,8 @@ async function embedPendingUnlocked(root: string, cfg: CodeIntelConfig, { limit,
                 for (let j = 0; j < batch.length; j++) {
                     const vec = vectors[j];
                     if (!vec || vec.length !== cfg.embedDim) continue;
+                    if (!setVer.run(active, batch[j].chunk_id, batch[j].chunk_hash).changes) continue;
                     upsertVector(db, batch[j].chunk_id, vec);
-                    setVer.run(active, batch[j].chunk_id);
                     written++;
                 }
                 // Rotate the next pass past the first partly rejected batch, including for limit: 1.

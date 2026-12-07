@@ -30,6 +30,15 @@ import { changedFiles as resolveChangedFiles } from '../commands/agentCmd.mjs';
 const ok = (obj) => ({ content: [{ type: 'text' as const, text: JSON.stringify(obj) }] });
 const fail = (e) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ error: e.message, code: e.code }) }], isError: true });
 
+function managedProject(root: string) {
+    const ref = canonicalProjectRoot(root, { directory: true });
+    const managedRoot = process.env.CODEINTEL_MANAGED_MCP_ROOT;
+    if (managedRoot && ref.rootKey !== canonicalProjectRoot(managedRoot).rootKey) throw new Error('utility root is pinned by the gateway');
+    const identity = process.env.CODEINTEL_MANAGED_MCP_IDENTITY;
+    if (identity && identity !== ref.identity) throw new Error('gateway project registration changed');
+    return ref;
+}
+
 function createMcpServer(root: string) {
     const server = new McpServer({ name: 'codeintel', version: '0.2.0' });
     const symbolRef = z.object({
@@ -39,13 +48,8 @@ function createMcpServer(root: string) {
         line: z.number().optional(),
     });
     const withRoot = (shape) => ({ root: z.string().optional(), ...shape });
-    const managedRoot = process.env.CODEINTEL_MANAGED_MCP_ROOT;
     const scoped = (args: Record<string, any> = {}) => {
-        const { rootPath: targetRoot, rootKey, identity } = canonicalProjectRoot(args.root ?? root, { directory: true });
-        if (managedRoot && rootKey !== canonicalProjectRoot(managedRoot).rootKey) throw new Error('utility root is pinned by the gateway');
-        if (managedRoot && process.env.CODEINTEL_MANAGED_MCP_IDENTITY && identity !== process.env.CODEINTEL_MANAGED_MCP_IDENTITY) {
-            throw new Error('gateway project registration changed');
-        }
+        const { rootPath: targetRoot, identity } = managedProject(args.root ?? root);
         return { root: targetRoot, identity, cfg: loadConfig(targetRoot) };
     };
 
@@ -245,11 +249,7 @@ function createMcpServer(root: string) {
 }
 
 export async function startMcpServer({ root: rootOverride }: { root?: string } = {}) {
-    const root = rootOverride || process.env.CODEINTEL_PROJECT || findProjectRoot(process.cwd());
-    const rootIdentity = process.env.CODEINTEL_MANAGED_MCP_IDENTITY;
-    if (rootIdentity && canonicalProjectRoot(root, { directory: true }).identity !== rootIdentity) {
-        throw new Error('gateway project registration changed');
-    }
+    const { rootPath: root, identity: rootIdentity } = managedProject(rootOverride || process.env.CODEINTEL_PROJECT || findProjectRoot(process.cwd()));
     const cfg = loadConfig(root);
 
     // Тёплое состояние под управлением шлюза: при CODEINTEL_WATCH сервер держит watcher+idle+L1 (§7.1a).

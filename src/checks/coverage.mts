@@ -10,6 +10,7 @@ import { log } from '../core/log.mjs';
 import { readProjectFile, resolveProjectPath } from '../core/paths.mjs';
 
 import { createJobLog } from './jobLog.mjs';
+import { normalizeFile } from './affected.mjs';
 
 function boundedLogSegment(fd, start, end, limit = 5000) {
     const size = Math.max(0, end - start);
@@ -209,7 +210,7 @@ function symbolRef(value) {
     if (typeof value === 'string') return { name: value, file: null };
     const name = value?.name || value?.symbol || null;
     const file = value?.file || value?.path || null;
-    return { name, file: file ? String(file).replace(/\\/g, '/').replace(/^\.\//, '') : null };
+    return { name, file: file ? normalizeFile(file) : null };
 }
 
 // Детальная affected-выдача нужна агентскому планировщику: список тестов плюс точная причина.
@@ -238,7 +239,7 @@ export function coverageAffectedDetailed(db, { changedFiles = [], changedSymbols
     if (changedFiles.length) {
         const q = db.prepare('SELECT DISTINCT test_file FROM coverage_matrix WHERE covered_path=?');
         for (const raw of changedFiles) {
-            const file = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+            const file = normalizeFile(raw);
             for (const row of q.all(file)) add(row.test_file, { via: 'coverage-file', file });
         }
     }

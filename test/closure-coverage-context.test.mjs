@@ -62,7 +62,7 @@ test('failed and timed-out coverage runs keep last-known-good rows and return co
         'test/fail.test.mjs',
         "import { test } from 'node:test';\nimport { used } from '../lib.mjs';\nconsole.log('coverage stdout marker', used());\nprocess.stderr.write('coverage stderr marker\\n');\ntest('fails', () => { throw new Error('intentional coverage failure'); });\n",
     );
-    write(root, 'test/hang.test.mjs', "import { test } from 'node:test';\ntest('hangs', async () => new Promise(() => {}));\n");
+    write(root, 'test/hang.test.mjs', "import { test } from 'node:test';\ntest('hangs', async () => { console.log('hang fixture entered'); await new Promise(resolve => setTimeout(resolve, 60000)); });\n");
     const db = openDb(join(root, 'coverage.db'), { create: true, vec: false });
     db.exec(`CREATE TABLE coverage_matrix (
       test_file TEXT NOT NULL, covered_path TEXT NOT NULL, covered_fn TEXT NOT NULL, updated_at INTEGER,
@@ -75,7 +75,7 @@ test('failed and timed-out coverage runs keep last-known-good rows and return co
     // Keep the ordinary failure and intentional timeout in separate invocations: under the
     // parallel full suite, process startup itself can exceed the hang-test timeout.
     const failed = buildCoverageMatrix(db, root, ['test/fail.test.mjs'], { timeoutMs: 5000 });
-    const timed = buildCoverageMatrix(db, root, ['test/hang.test.mjs'], { timeoutMs: 800 });
+    const timed = buildCoverageMatrix(db, root, ['test/hang.test.mjs'], { timeoutMs: 5000 });
     assert.equal(failed.built, true);
     assert.equal(failed.failed, 1);
     assert.equal(failed.stale, 1);
@@ -85,7 +85,7 @@ test('failed and timed-out coverage runs keep last-known-good rows and return co
     assert.ok(failed.failures.some((item) => /stderr marker/.test(item.stdout + item.stderr)), 'child stderr is retained even when node:test multiplexes it into TAP stdout');
     assert.equal(timed.failed, 1);
     assert.equal(timed.stale, 1);
-    assert.ok(timed.failures.some((item) => item.timedOut || item.signal), 'timeout/signal is classified');
+    assert.ok(timed.failures.some(item => item.timedOut === true && item.stdout.includes('hang fixture entered')), 'the executing test reached the timeout');
     assert.deepEqual(
         db.prepare('SELECT test_file,covered_path,covered_fn FROM coverage_matrix ORDER BY test_file').all().map((row) => ({ ...row })),
         [

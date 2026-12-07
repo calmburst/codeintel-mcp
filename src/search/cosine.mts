@@ -62,7 +62,7 @@ export function loadChunkVectors(db, dim: number, { ids, symbols, kinds, minLen 
 } = {}) {
     // Derived candidate scopes use [] to mean an empty set, never “filter omitted”. Without this
     // guard an empty KNN result silently materializes the entire vector index.
-    if ((ids !== undefined && ids.length === 0) || (files !== undefined && files.length === 0) || (symbols !== undefined && symbols.length === 0)) return [];
+    if ((ids !== undefined && ids.length === 0) || (files !== undefined && files.length === 0) || (symbols !== undefined && symbols.length === 0) || (kinds !== undefined && kinds.length === 0)) return [];
     const filters = [];
     const params = [];
     if (ids?.length) {

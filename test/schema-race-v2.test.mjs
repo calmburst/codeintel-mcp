@@ -122,24 +122,41 @@ function migrationWorker(root) {
       });
     `;
     const worker = new Worker(source, { eval: true, type: 'module', workerData: { root, moduleUrl } });
-    let readyResolve;
-    let doneResolve;
-    let doneReject;
-    const ready = new Promise((resolve) => { readyResolve = resolve; });
-    const done = new Promise((resolve, reject) => {
-        doneResolve = resolve;
-        doneReject = reject;
-    });
-    worker.on('message', (message) => {
-        if (message.type === 'ready') readyResolve();
-        if (message.type === 'done') doneResolve(message);
-    });
-    worker.on('error', doneReject);
-    worker.on('exit', (code) => {
-        if (code !== 0) doneReject(new Error(`migration worker exited ${code}`));
-    });
-    return { worker, ready, done };
+    return waitForMigrationWorker(worker);
 }
+
+function waitForMigrationWorker(worker) {
+    const ready = Promise.withResolvers();
+    let done, failure, finished = false;
+    const fail = error => {
+        if (finished) return;
+        failure = error;
+        ready.reject(error);
+        done?.reject(error);
+    };
+    worker.on('message', (message) => {
+        if (message.type === 'ready') ready.resolve();
+        if (message.type === 'done' && done) { finished = true; done.resolve(message); }
+    });
+    worker.on('error', fail);
+    worker.on('exit', code => fail(new Error(`migration worker exited ${code} before completing the protocol`)));
+    return { worker, ready: ready.promise, start() {
+        if (failure) return Promise.reject(failure);
+        done = Promise.withResolvers();
+        worker.postMessage('start');
+        return done.promise;
+    } };
+}
+
+test('migration fixture reports a worker exiting before ready or done', async () => {
+    for (const code of ['throw Error("startup")', 'process.exit(0)']) {
+        const run = waitForMigrationWorker(new Worker(code, { eval: true }));
+        await assert.rejects(run.ready, /startup|before completing the protocol/);
+    }
+    const run = waitForMigrationWorker(new Worker("require('node:worker_threads').parentPort.postMessage({type:'ready'})", { eval: true }));
+    await run.ready;
+    await assert.rejects(run.start(), /before completing the protocol/);
+});
 
 test('legacy chunks must retain a real integer rowid alias', (t) => {
     const root = mkdtempSync(join(tmpdir(), 'ci-refuse-chunk-rowid-'));
@@ -218,12 +235,12 @@ test('migration rolls back if a WAL sidecar changes within its transaction', (t)
 
 test('parallel first-open serializes and re-checks a legacy schema migration', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ci-schema-race-v2-'));
+    const runs = [];
     try {
         seedLegacyIndex(root);
-        const runs = [migrationWorker(root), migrationWorker(root)];
+        runs.push(migrationWorker(root), migrationWorker(root));
         await Promise.all(runs.map((run) => run.ready));
-        for (const run of runs) run.worker.postMessage('start');
-        const results = await Promise.all(runs.map((run) => run.done));
+        const results = await Promise.all(runs.map(run => run.start()));
         assert.ok(results.every((result) => result.ok), JSON.stringify(results));
         assert.ok(results.every((result) => result.version === SCHEMA_VERSION));
         assert.ok(results.every((result) => result.parents === 1));
@@ -234,6 +251,7 @@ test('parallel first-open serializes and re-checks a legacy schema migration', a
         assert.equal(db.prepare("SELECT COUNT(*) AS n FROM fts_chunks WHERE fts_chunks MATCH 'legacyFn'").get().n, 1);
         db.close();
     } finally {
+        await Promise.all(runs.map(run => run.worker.terminate()));
         rmSync(root, { recursive: true, force: true });
     }
 });

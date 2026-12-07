@@ -24,9 +24,10 @@ export function ollamaEmbedder(cfg: CodeIntelConfig) {
         cacheKey: `ollama:${base}:${model}:${cfg.embedderVersion}:${cfg.embedDim}`,
         async available({ signal }: { signal?: AbortSignal } = {}) {
             try {
-                // /api/tags обновляет cloud metadata и может вернуть 500 при живом local API.
+                // Query this model directly; listing tags can depend on remote metadata.
                 const timeout = AbortSignal.timeout(5000);
-                const r = await fetch(`${base}/api/version`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+                const r = await fetch(`${base}/api/show`, { method: 'POST', headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ model }), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
                 await r.body?.cancel();
                 return r.ok;
             } catch {

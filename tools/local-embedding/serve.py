@@ -55,7 +55,7 @@ class CpuBackend:
         self.authorization = "Bearer " + env["LLAMA_API_KEY"]
         if cfg["backendDir"]:
             variable = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
-            env[variable] = cfg["backendDir"] + os.pathsep + env.get(variable, "")
+            env[variable] = os.pathsep.join([cfg["backendDir"], *(part for part in env.get(variable, "").split(os.pathsep) if part)])
         self.process = OwnedProcess([
             cfg["llamaServer"], "-m", cfg["modelPath"], "--alias", self.alias, *listen,
             "--embeddings", "--pooling", cfg["pooling"], "--device", "none", "-ngl", "0", "--no-op-offload", "--no-kv-offload",

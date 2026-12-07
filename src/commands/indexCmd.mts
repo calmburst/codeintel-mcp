@@ -24,7 +24,7 @@ export function registerIndexCommands(define) {
     define('watch', {
         describe: 'не-git watcher + idle-планировщик (§9.2/§9.3); reconcile при старте',
         run: async ({ root, cfg, opts }) => {
-            const initialJob = startJob(root, 'reindex', { noEmbed: !!opts['no-embed'] }, { source: 'cli' });
+            const initialJob = startJob(root, 'reindex', { noEmbed: !!opts['no-embed'], noChecks: !!opts['no-checks'] }, { source: 'cli' });
             const initial = await waitForJob(root, initialJob.jobId);
             if (initial.status !== 'done') throw new Error(initial.error || `initial reindex failed: ${initial.status}`);
             log.info('начальный reconcile', initial.result);

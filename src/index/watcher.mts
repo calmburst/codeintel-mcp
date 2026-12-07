@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import type { CodeIntelConfig } from '../core/config.mjs';
 // Не-git watcher на chokidar (§9.3): фильтр по полному пути (не привязан к git-статусу).
 // События складываются в idle-планировщик; один снимок content-hash на прогон обслуживает
@@ -26,24 +27,47 @@ export function startWatch(root: string, cfg: CodeIntelConfig, { onChangedFile, 
         },
     });
 
-    const ignored = makeIgnoredPredicate(root, cfg);
-    const watcher = chokidar.watch(root, {
-        ignored,
-        ignoreInitial: true,
-        persistent: true,
-        awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
-    });
-    watcher.on('add', (p) => scheduler.notify(p));
-    watcher.on('change', (p) => scheduler.notify(p));
-    watcher.on('unlink', (p) => scheduler.notify(p));
-    watcher.on('error', (e) => log.warn('watcher error', e instanceof Error ? e.message : String(e)));
-
+    let stopped = false;
+    const closing = new Set<Promise<void>>();
+    const close = (handle: ReturnType<typeof chokidar.watch>) => {
+        const done = handle.close();
+        closing.add(done);
+        done.then(() => closing.delete(done), error => {
+            closing.delete(done);
+            log.warn('watch close', String(error));
+        });
+        return done;
+    };
+    const subscribe = () => {
+        const handle = chokidar.watch(root, {
+            ignored: makeIgnoredPredicate(root, cfg),
+            followSymlinks: false,
+            ignoreInitial: true,
+            persistent: true,
+            awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 50 },
+        });
+        const notify = (p: string) => {
+            if (stopped || watcher !== handle) return;
+            if (basename(p) === '.gitignore') {
+                // A fresh crawl also establishes watches in newly included subdirectories.
+                watcher = subscribe();
+                watcher.once('ready', () => { if (!stopped) scheduler.notify(p); });
+                void close(handle);
+            }
+            scheduler.notify(p);
+        };
+        handle.on('add', notify).on('change', notify).on('unlink', notify);
+        handle.on('error', error => log.warn('watcher error', String(error)));
+        return handle;
+    };
+    let watcher = subscribe();
     log.info('watch запущен', root);
     return {
         scheduler,
         async stop() {
+            stopped = true;
             scheduler.stop();
-            await watcher.close();
+            await Promise.all([...closing, close(watcher)]);
         },
     };
 }

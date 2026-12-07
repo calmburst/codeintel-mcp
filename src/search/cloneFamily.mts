@@ -13,13 +13,30 @@ import { CodeIntelError, ErrorCode } from '../core/log.mjs';
 import { createProfileSpan } from '../core/profile.mjs';
 import { readOrdinaryFile, resolveProjectPath } from '../core/paths.mjs';
 
-// Лёгкий построчный diff (по непустым trimmed-строкам): что есть у текущей версии, но нет у сиблинга, и наоборот.
+// Последовательное сопоставление строк сохраняет повторения, отступы и порядок.
 function lineDiff(anchor, sibling) {
-    const norm = (s) => new Set(s.split('\n').map((l) => l.trim()).filter((l) => l.length > 2));
-    const a = norm(anchor);
-    const b = norm(sibling);
-    const onlyAnchor = [...a].filter((l) => !b.has(l));
-    const onlySibling = [...b].filter((l) => !a.has(l));
+    const lines = (text: string) => text.replace(/\r\n?/g, '\n').split('\n');
+    const a = lines(anchor), b = lines(sibling);
+    let first = 0;
+    while (first < a.length && first < b.length && a[first] === b[first]) first++;
+    let lastA = a.length, lastB = b.length;
+    while (lastA > first && lastB > first && a[lastA - 1] === b[lastB - 1]) { lastA--; lastB--; }
+    const positions = new Map<string, number[]>();
+    for (let i = lastB - 1; i >= first; i--) {
+        if (!positions.has(b[i])) positions.set(b[i], []);
+        positions.get(b[i]).push(i);
+    }
+    const onlyAnchor = [], onlySibling = [];
+    let cursor = first;
+    for (let i = first; i < lastA; i++) {
+        const matches = positions.get(a[i]);
+        while (matches?.length && matches.at(-1) < cursor) matches.pop();
+        if (!matches?.length) { onlyAnchor.push(a[i]); continue; }
+        const matched = matches.pop();
+        while (cursor < matched) onlySibling.push(b[cursor++]);
+        cursor++;
+    }
+    while (cursor < lastB) onlySibling.push(b[cursor++]);
     return { onlyAnchor, onlySibling };
 }
 

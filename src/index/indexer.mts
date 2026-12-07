@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { getMeta, openIndexDb, setMeta } from '../core/db.mjs';
 import { hashContent } from '../core/hash.mjs';
 import { walk } from './walker.mjs';
-import { parse, collectSymbols, collectImportSpecifiers } from './parser.mjs';
+import { langFamily, parse, collectSymbols, collectImportSpecifiers } from './parser.mjs';
 import { CHUNKER_VERSION } from './chunker.mjs';
 import { resolveImport } from './deps.mjs';
 import { log } from '../core/log.mjs';
@@ -172,6 +172,29 @@ function reindexUnlocked(root: string, cfg: CodeIntelConfig, { onChangedFile, fu
                 stats.removed++;
             }
 
+            const replaceDeps = (fileId: number, abs: string, parsed) => {
+                delDeps.run(fileId);
+                for (const spec of collectImportSpecifiers(parsed)) {
+                    const dst = resolveImport(abs, spec, knownAbs);
+                    if (dst && dst !== abs && pathToId.has(dst)) insDep.run(fileId, pathToId.get(dst));
+                }
+            };
+            // A new/removed target can change resolution for a byte-identical importer.
+            if (stats.added || stats.removed) {
+                const processed = new Set(changed.map(file => file.fileId));
+                for (const file of snapshot) {
+                    const fileId = pathToId.get(file.abs);
+                    if (!fileId || processed.has(fileId) || dirtyFiles.has(file.rel) || langFamily(file.abs) === 'generic') continue;
+                    try {
+                        const raw = readFileSync(file.abs, 'utf8');
+                        const parsed = parse(file.abs, raw);
+                        replaceDeps(fileId, file.abs, parsed);
+                    } catch (error) {
+                        dirtyFiles.add(file.rel);
+                        throw new Error('dependency refresh failed for ' + file.rel, { cause: error });
+                    }
+                }
+            }
             // Пасс 2: symbols + file_deps + хук чанкинга для изменённых файлов.
             for (const c of changed) {
                 let raw;
@@ -213,11 +236,7 @@ function reindexUnlocked(root: string, cfg: CodeIntelConfig, { onChangedFile, fu
                 }
                 delSyms.run(c.fileId);
                 for (const s of collectSymbols(parsed)) insSym.run(c.fileId, s.name, s.kind, s.startLine, s.endLine);
-                delDeps.run(c.fileId);
-                for (const spec of collectImportSpecifiers(parsed)) {
-                    const dst = resolveImport(c.abs, spec, knownAbs);
-                    if (dst && dst !== c.abs && pathToId.has(dst)) insDep.run(c.fileId, pathToId.get(dst)); // dst!==self: гасит self-edge от `from . import` в __init__.py
-                }
+                replaceDeps(c.fileId, c.abs, parsed);
                 if (onChangedFile) {
                     onChangedFile({ db, fileId: c.fileId, abs: c.abs, rel: c.rel, lang: c.lang, raw, parsed });
                     dirtyFiles.delete(c.rel);

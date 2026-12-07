@@ -47,8 +47,9 @@ function Notify-CodeIntelError {
 function Test-HttpHealth {
     try {
         $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/live" -TimeoutSec $GatewayHealthTimeoutSeconds
-        if (-not [bool]$health.ok) {
-            $script:LastGatewayHealthError = 'liveness endpoint returned ok=false'
+        $listener = Get-PortOwner
+        if ($health.ok -ne $true -or $health.port -ne $Port -or -not $listener -or $health.pid -ne $listener.Id) {
+            $script:LastGatewayHealthError = 'liveness response does not match the listener'
             return $false
         }
         $script:LastGatewayHealthError = $null
@@ -117,6 +118,20 @@ function Start-OllamaIfNeeded {
     }
 }
 
+function Stop-UnresponsiveOwnedGateway {
+    $process = $script:OwnedGateway
+    if (-not $process -or $process.HasExited) { return }
+    $listener = Get-PortOwner
+    if (-not $listener -or $listener.Id -ne $process.Id -or $listener.StartTime -ne $process.StartTime) { return }
+    try {
+        Write-Log "terminating unresponsive supervisor-owned gateway pid=$($process.Id)"
+        $process.Kill()
+        if (-not $process.WaitForExit(5000)) { throw 'gateway did not exit within five seconds' }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while ((Get-PortOwner) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    } catch { Write-Log "could not terminate owned gateway: $($_.Exception.Message)" }
+}
+
 function Start-Gateway {
     if (Test-HttpHealth) {
         $owner = Get-PortOwner
@@ -152,6 +167,8 @@ function Start-Gateway {
 
     Write-Log "starting gateway: $($node.Source) $gateway gatewayRoot=$GatewayRoot port=$Port"
     $p = Start-Process -FilePath $node.Source -ArgumentList ('"{0}"' -f $gateway) -WorkingDirectory $GatewayRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    if ($script:OwnedGateway) { $script:OwnedGateway.Dispose() }
+    $script:OwnedGateway = $p
 
     for ($i = 0; $i -lt 20; $i++) {
         Start-Sleep -Milliseconds 500
@@ -272,6 +289,7 @@ while ($true) {
         continue
     }
     Start-OllamaIfNeeded
+    Stop-UnresponsiveOwnedGateway
     if (Start-Gateway) {
         Write-Log 'gateway recovered after confirmed liveness failure'
         $gatewayHealthFailures = 0

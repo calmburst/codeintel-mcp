@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { loadConfig } from '../src/core/config.mjs';
 import { indexStatus } from '../src/core/index.mjs';
 import { search } from '../src/search/hybrid.mjs';
+import { scoreRanking } from './retrieval-metrics.mjs';
 
 const root = resolve(process.argv[2] || process.cwd());
 const fixturePath = process.argv[3] ? resolve(process.argv[3]) : resolve(import.meta.dirname, 'golden-codeintel.json');
@@ -26,33 +27,18 @@ function percentile(values, p) {
     return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1)];
 }
 
-function ndcg(relevance) {
-    let dcg = 0;
-    for (let i = 0; i < relevance.length; i++) if (relevance[i]) dcg += 1 / Math.log2(i + 2);
-    const idealCount = relevance.filter(Boolean).length;
-    let idcg = 0;
-    for (let i = 0; i < idealCount; i++) idcg += 1 / Math.log2(i + 2);
-    return idcg ? dcg / idcg : 0;
-}
-
 const cases = [];
 for (const item of fixture.queries || []) {
     const started = performance.now();
     const response = await search(root, cfg, { query: item.query, k, explain: true });
     const latencyMs = performance.now() - started;
-    const relevance = response.results.map((result) => item.relevant.some((expected) => matches(result, expected)));
-    const first = relevance.indexOf(true);
-    const matchedExpected = item.relevant.filter((expected) => response.results.some((result) => matches(result, expected))).length;
     cases.push({
         id: item.id,
         category: item.category || 'general',
         query: item.query,
         latencyMs: Number(latencyMs.toFixed(2)),
         mode: response.mode,
-        firstRelevantRank: first < 0 ? null : first + 1,
-        reciprocalRank: first < 0 ? 0 : 1 / (first + 1),
-        recall: item.relevant.length ? matchedExpected / item.relevant.length : 0,
-        ndcg: ndcg(relevance),
+        ...scoreRanking(response.results, item.relevant, k, matches),
         top: response.results.slice(0, 5).map((result) => ({ symbol: result.symbol, file: result.file, kind: result.kind, score: result.score })),
     });
 }

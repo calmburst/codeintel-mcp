@@ -1,7 +1,7 @@
 import type { CodeIntelConfig } from '../core/config.mjs';
 // Hybrid retrieval v2: scoped vector+BM25, parent/window collapse and explainable RRF.
 import { openIndexDb } from '../core/db.mjs';
-import { knn, vectorCount, vectorIdSet } from './vector.mjs';
+import { countCurrentVectors, knn, vectorCount } from './vector.mjs';
 import { ftsSearch } from './fts.mjs';
 import { getEmbedder } from '../embed/embedder.mjs';
 
@@ -83,11 +83,8 @@ export function effectiveVectorCoverage(db, embedderVersion: string, { kinds, di
              WHERE ${filters.join(' AND ')}`,
         )
         .all(...params);
-    const vectorIds = vectorIdSet(db);
-    let current = 0;
-    for (const row of rows) {
-        if (row.embedder_version === embedderVersion && vectorIds.has(Number(row.chunk_id))) current++;
-    }
+    const scoped = Boolean(kinds?.length || files?.length || dir || lang);
+    const current = countCurrentVectors(db, rows, embedderVersion, scoped);
     const eligible = rows.length;
     const pending = eligible - current;
     return { eligible, current, pending, ratio: eligible ? +(current / eligible).toFixed(4) : 1, complete: pending === 0 };

@@ -54,11 +54,12 @@ export async function runStaticForFile(db, root: string, cfg: CodeIntelConfig, r
 }
 
 // L0: статус из кеша по цели (без процессов, <100мс). Возвращает по каждому типу проверки.
-export function checkStatusL0(root: string, cfg: CodeIntelConfig, target) {
-    const db = openIndexDb(root, { embedDim: cfg.embedDim });
+export function checkStatusL0(root: string, cfg: CodeIntelConfig, target, dbOverride?: ReturnType<typeof openIndexDb>) {
+    const db = dbOverride ?? openIndexDb(root, { embedDim: cfg.embedDim });
     try {
         const result = {};
-        const all = [];
+        const freshDiagnostics = [];
+        let stale = false;
         // Avoid filesystem and tool-version probes for checks that have no cached row.
         const collation = process.platform === 'win32' ? ' COLLATE NOCASE' : '';
         const cached = new Set(db.prepare(`SELECT DISTINCT check_type FROM check_cache WHERE target=?${collation}`)
@@ -68,12 +69,15 @@ export function checkStatusL0(root: string, cfg: CodeIntelConfig, target) {
             const s = getStatus(db, root, { target, checkType: type, runnerVersion: runnerVersion(root, type, target) });
             if (s) {
                 result[type] = { status: s.status, fresh: s.fresh, age_sec: s.age_sec, diagnostics: s.diagnostics };
-                all.push(...s.diagnostics);
+                if (s.stale) stale = true;
+                else freshDiagnostics.push(...s.diagnostics);
             }
         }
-        return { target, level: 'L0', cached: Object.keys(result).length > 0, status: aggregateStatus(all), checks: result };
+        const freshStatus = aggregateStatus(freshDiagnostics);
+        const status = stale && freshStatus !== 'error' ? 'stale' : freshStatus;
+        return { target, level: 'L0', cached: Object.keys(result).length > 0, status, checks: result };
     } finally {
-        db.close();
+        if (!dbOverride) db.close();
     }
 }
 

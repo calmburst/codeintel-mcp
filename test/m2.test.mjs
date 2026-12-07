@@ -138,21 +138,28 @@ test('двухуровневый skip: правка одной функции �
 });
 
 test('удаление файла → sweep чистит осиротевшие vec/fts', async () => {
-    const root = tmpProject({ 'keep.mjs': 'export function k(){}\n', 'gone.mjs': 'export function g(){}\n' });
+    const root = tmpProject({ 'keep.mjs': 'export function retainedNeedle(){}\n', 'gone.mjs': 'export function deletedNeedle(){}\n' });
     const cfg = await initHashProject(root);
     reindex(root, cfg, { onChangedFile: buildChunkWriter() });
     await embedPending(root, cfg);
     let db = openIndexDb(root, { embedDim: cfg.embedDim });
-    const before = vectorCount(db);
+    const ftsRows = (db, term) => db.prepare('SELECT rowid FROM fts_chunks WHERE fts_chunks MATCH ? ORDER BY rowid').all(term).map(r => r.rowid);
+    const gone = ftsRows(db, 'deletedNeedle');
+    const kept = ftsRows(db, 'retainedNeedle');
+    assert.ok(gone.length && kept.length);
+    const ids = db => db.prepare('SELECT chunk_id FROM vec_chunks ORDER BY chunk_id').all().map(r => r.chunk_id);
+    const before = ids(db);
+    assert.ok([...gone, ...kept].every(id => before.includes(id)));
     db.close();
     rmSync(join(root, 'gone.mjs'));
     reindex(root, cfg, { onChangedFile: buildChunkWriter() });
-    const r = await embedPending(root, cfg);
+    await embedPending(root, cfg);
     db = openIndexDb(root, { embedDim: cfg.embedDim });
-    assert.ok(vectorCount(db) < before, 'векторов стало меньше после удаления файла');
-    // нет осиротевших: число векторов == числу чанков
-    const chunks = db.prepare('SELECT COUNT(*) c FROM chunks').get().c;
-    assert.equal(vectorCount(db), chunks, 'нет осиротевших векторов');
+    assert.deepEqual(ftsRows(db, 'deletedNeedle'), []);
+    assert.deepEqual(ftsRows(db, 'retainedNeedle'), kept);
+    const after = ids(db);
+    assert.ok(gone.every(id => !after.includes(id)) && kept.every(id => after.includes(id)));
+    assert.deepEqual(after, db.prepare('SELECT chunk_id FROM chunks ORDER BY chunk_id').all().map(r => r.chunk_id));
     db.close();
     rmSync(root, { recursive: true, force: true });
 });
