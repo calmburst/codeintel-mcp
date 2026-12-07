@@ -95,11 +95,14 @@ const lsCache = new Map();
 
 function getLanguageService(ts, tsconfigPath, root: string) {
     let entry = lsCache.get(tsconfigPath);
-    if (entry) return entry;
     const { config, error } = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
     if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, ' '));
     const parsed = ts.parseJsonConfigFileContent(config, ts.sys, tsconfigPath.replace(/[^\\/]+$/, ''));
     if (parsed.errors?.length) throw new Error(parsed.errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' ')).join('\n'));
+    const configKey = JSON.stringify([parsed.options, parsed.fileNames, parsed.projectReferences]);
+    if (entry?.configKey === configKey && entry.ts === ts) return entry;
+    entry?.service.dispose();
+    lsCache.delete(tsconfigPath);
     const versions = new Map();
     const host = {
         getScriptFileNames: () => parsed.fileNames,
@@ -127,7 +130,7 @@ function getLanguageService(ts, tsconfigPath, root: string) {
         getDirectories: ts.sys.getDirectories,
     };
     const service = ts.createLanguageService(host, ts.createDocumentRegistry());
-    entry = { service, ts, options: parsed.options };
+    entry = { service, ts, options: parsed.options, configKey };
     lsCache.set(tsconfigPath, entry);
     return entry;
 }

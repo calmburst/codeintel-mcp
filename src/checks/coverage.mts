@@ -43,6 +43,7 @@ export function ensureCoverageTable(db) {
 function parseV8Coverage(covDir, root: string, testRel) {
     const test = resolveProjectPath(root, testRel, { missing: true });
     const covered = new Set<string>();
+    let testObserved = false;
     const files = readdirSync(covDir).filter(f => f.startsWith('coverage') && f.endsWith('.json'));
     if (!files.length) throw new Error('V8 coverage report missing');
     for (const f of files) {
@@ -65,13 +66,17 @@ function parseV8Coverage(covDir, root: string, testRel) {
             }
             const rel = target.rel;
             if (rel.split('/').includes('node_modules')) continue;
-            if (target.identity === test.identity) continue;
+            if (target.identity === test.identity) {
+                if (r.functions.some(fn => fn.ranges.some(range => range.count > 0))) testObserved = true;
+                continue;
+            }
             for (const fn of r.functions || []) {
                 const executed = (fn.ranges || []).some((rg) => rg.count > 0);
                 if (executed && fn.functionName) covered.add(rel + '::' + fn.functionName);
             }
         }
     }
+    if (!testObserved) throw new Error('V8 coverage report does not include execution of ' + testRel);
     return [...covered].map((s) => {
         const i = s.lastIndexOf('::');
         return { path: s.slice(0, i), fn: s.slice(i + 2) };

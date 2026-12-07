@@ -4,7 +4,8 @@ import child, { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { syncBuiltinESMExports } from 'node:module';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,7 +17,7 @@ import { openIndexDb } from '../src/core/db.mjs';
 import { vectorSchemaSql } from '../src/core/schema.mjs';
 import { profilePath, recordProfile, profileSummary } from '../src/core/profile.mjs';
 import { runJobWork } from '../src/checks/l2runners.mjs';
-import { runEslint } from '../src/checks/runners/staticRunners.mjs';
+import { runEslint, runTsc } from '../src/checks/runners/staticRunners.mjs';
 import { aggregateStatus } from '../src/checks/normalize.mjs';
 import { buildCoverageMatrix } from '../src/checks/coverage.mjs';
 import { callers, callees } from '../src/structural/structural.mjs';
@@ -152,7 +153,8 @@ test('missing or malformed V8 data preserves the last successful coverage rows',
     const root = project(); writeFileSync(join(root, 'sample.test.mjs'), '');
     const db = openIndexDb(root, { create: true });
     db.prepare('INSERT INTO coverage_matrix VALUES(?,?,?,?)').run('sample.test.mjs','lib.mjs','fn',1);
-    for (const content of [null, '{', '{}', JSON.stringify({ result: [{ url: 'file:///module', functions: [{ functionName: 'fn' }] }] })]) {
+    for (const content of [null, '{', '{}', JSON.stringify({ result: [{ url: 'node:internal/example', functions: [] }] }),
+        JSON.stringify({ result: [{ url: 'file:///module', functions: [{ functionName: 'fn' }] }] })]) {
         const spawn = mock.method(child, 'spawnSync', (_cmd, _args, opts) => {
             if (content !== null) writeFileSync(join(opts.env.NODE_V8_COVERAGE, 'coverage-fixture.json'), content);
             return { status: 0 };
@@ -165,6 +167,19 @@ test('missing or malformed V8 data preserves the last successful coverage rows',
         } finally { spawn.mock.restore(); syncBuiltinESMExports(); }
     }
     db.close();
+});
+
+test('a warm pre-v7 language service reports a changed invalid project config', async () => {
+    const root = project(), modules = join(root, 'node_modules');
+    mkdirSync(modules);
+    const req = createRequire(import.meta.url);
+    symlinkSync(join(req.resolve('typescript-parser/package.json'), '..'), join(modules, 'typescript'), process.platform === 'win32' ? 'junction' : 'dir');
+    writeFileSync(join(root, 'f.ts'), 'export const x = 1;');
+    const config = join(root, 'tsconfig.json');
+    writeFileSync(config, '{"files":["f.ts"]}');
+    assert.equal(aggregateStatus((await runTsc(root, 'f.ts')).diagnostics), 'ok');
+    writeFileSync(config, '{"compilerOptions":{"nonexistentSetting":true},"files":["f.ts"]}');
+    assert.equal(aggregateStatus((await runTsc(root, 'f.ts')).diagnostics), 'error');
 });
 
 test('qualified CRG queries exclude a different file with the same suffix', () => {
