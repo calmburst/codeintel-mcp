@@ -1,3 +1,4 @@
+import { unusedPort } from './fixtures/unused-port.mjs';
 // M8 DoD: единый MCP-канал к шлюзу с федеративным тулсетом (утилита + проксируемые источники);
 // тёплое состояние один раз; маршрутизация по инструменту; singleton по порту; корректный stop.
 import { test } from 'node:test';
@@ -15,7 +16,7 @@ const MOCK_CRG = join(__dirname, 'fixtures', 'mock-crg.mjs');
 const MOCK_SERENA = join(__dirname, 'fixtures', 'mock-serena.mjs');
 const HOME = mkdtempSync(join(tmpdir(), 'ci-home-m8-'));
 process.env.CODEINTEL_HOME = HOME;
-const PORT = 7411;
+const PORT = await unusedPort();
 
 const { loadConfig } = await import('../src/core/config.mjs');
 const { projectConfigPath } = await import('../src/core/paths.mjs');

@@ -1,3 +1,4 @@
+import { unusedPort } from './fixtures/unused-port.mjs';
 // M9 DoD: SessionStart-статус [codeintel] (content-hash, видит не-git; деградационные подсказки);
 // авто-старт шлюза из хука; статус по additionalContext-контракту. Гейты не затрагиваются (read-only).
 import { test } from 'node:test';
@@ -19,7 +20,7 @@ const { getMeta, openIndexDb } = await import('../src/core/db.mjs');
 const { main } = await import('../src/cli.mjs');
 const { reindex } = await import('../src/index/indexer.mjs');
 const { startGateway, readGatewayLock } = await import('../src/gateway/daemon.mjs');
-const PORT = 7413;
+const PORT = await unusedPort();
 
 function runHook(root, extraArgs = [], extraEnv = {}) {
     const r = spawnSync(process.execPath, [BIN, 'hook', '--root', root, ...extraArgs], {

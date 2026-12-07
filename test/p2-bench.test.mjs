@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { reindex } from '../src/index/indexer.mjs';
 import { buildChunkWriter, embedPending } from '../src/search/chunkPipeline.mjs';
 import { putResult } from '../src/checks/cache.mjs';
 import { runnerVersion } from '../src/checks/policy.mjs';
+import { search } from '../src/search/hybrid.mjs';
 
 test('nDCG normalizes against the labelled top-K, and radius recall requires measured paths', () => {
     const metric = scoreRanking(['found', 'found'], ['found', 'missed'], 2, (a, b) => a === b);
@@ -86,4 +88,34 @@ test('benchmark CLIs measure real coverage, fail on absent churn inputs and isol
         assert.equal(JSON.parse(readFileSync(join(dir, 'micro.json'), 'utf8')).metrics.l0_check_status_ms.n, 60);
         assert.deepEqual(rows(), before);
     } finally { db.close(); }
+
+    // Give C more importers than its top-8 search budget and exactly one graph-only hit.
+    // The expected recall then differs from the CRG-only, search-only and perfect scores.
+    const importers = new Set(['a/consumer.mjs', 'b/consumer.mjs']);
+    for (let i = 0; i < 12; i++) {
+        const file = 'caller-' + i + '.mjs';
+        importers.add(file);
+        writeFileSync(join(root, file), `import { hub } from './hub.mjs';\nexport function consumer${i}(input) { return hub(input); }\n`);
+    }
+    reindex(root, cfg, { onChangedFile: buildChunkWriter(cfg) });
+    await embedPending(root, cfg);
+    const response = await search(root, cfg, { query: 'consumers and call sites of hub module', k: 8 });
+    const searchHits = new Set(response.results.map(r => r.file).filter(file => importers.has(file)));
+    assert.ok(searchHits.size > 0 && searchHits.size < importers.size - 1);
+    const graphOnly = [...importers].find(file => file.startsWith('caller-') && !searchHits.has(file));
+    assert.ok(graphOnly);
+    mkdirSync(join(root, '.code-review-graph'));
+    const graph = new DatabaseSync(join(root, '.code-review-graph', 'graph.db'));
+    try {
+        graph.exec('CREATE TABLE nodes(qualified_name,file_path,kind,name,line_start); CREATE TABLE edges(source_qualified,target_qualified,kind)');
+        const node = graph.prepare("INSERT INTO nodes VALUES(?,?,'function',?,1)");
+        node.run('hub', 'hub.mjs', 'hub');
+        node.run('graphOnly', graphOnly, 'consumer');
+        graph.exec("INSERT INTO edges VALUES('graphOnly','hub','CALLS')");
+    } finally { graph.close(); }
+    const positive = run('macro.mjs', ['hub.mjs']);
+    assert.equal(positive.status, 1, positive.stderr); // B still has an empty impacted_files response.
+    const combined = JSON.parse(readFileSync(join(root, 'debug_logs/codeintel-bench/macro-search-efficiency.json'), 'utf8'));
+    assert.equal(combined.perHub[0].blastRadius, importers.size);
+    assert.equal(combined.radius_recall.C, (searchHits.size + 1) / importers.size);
 });

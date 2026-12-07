@@ -1,3 +1,4 @@
+import { unusedPort } from './fixtures/unused-port.mjs';
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -29,13 +30,7 @@ test.after(() => rmSync(temp, { recursive: true, force: true }));
 const root = () => mkdtempSync(join(temp, 'project-'));
 const fixture = file => fileURLToPath(new URL(file, import.meta.url));
 
-async function unusedPort() {
-    const probe = createServer();
-    await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
-    const port = probe.address().port;
-    await new Promise(resolve => probe.close(resolve));
-    return port;
-}
+
 
 test('JSON and help flags do not consume the next positional token', () => {
     assert.deepEqual(parseArgs(['--json', 'catalog_list']), { opts: { json: true }, positional: ['catalog_list'] });

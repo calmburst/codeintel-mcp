@@ -1,3 +1,4 @@
+import { unusedPort } from './fixtures/unused-port.mjs';
 // M8 multi-root (доработка 2026-06-04): один демон обслуживает НЕСКОЛЬКО репозиториев одновременно.
 // Root запроса выбирается по заголовку X-Codeintel-Root; для каждого root — своя федерация (свой индекс).
 // Доказываем: запрос с заголовком репо B видит символы B и НЕ видит символы A, и наоборот; /health
@@ -14,7 +15,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const BIN_MCP = join(__dirname, '..', 'bin', 'codeintel-mcp.mjs');
 const HOME = mkdtempSync(join(tmpdir(), 'ci-home-m8mr-'));
 process.env.CODEINTEL_HOME = HOME;
-const PORT = 7412;
+const PORT = await unusedPort();
 
 const { loadConfig } = await import('../src/core/config.mjs');
 const { projectConfigPath } = await import('../src/core/paths.mjs');
