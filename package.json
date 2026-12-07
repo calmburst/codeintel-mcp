@@ -16,9 +16,8 @@
     "tools/local-embedding/*.cpp",
     "tools/local-embedding/CMakeLists.txt",
     "tools/local-embedding/README.md",
-    "src/**/*.mts",
-    "bin/*.mts",
-    "tsconfig.json"
+    "src/**/*.d.mts",
+    "bin/*.d.mts"
   ],
   "engines": {
     "node": ">=24"
