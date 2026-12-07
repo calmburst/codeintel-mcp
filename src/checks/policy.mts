@@ -33,7 +33,7 @@ const STATIC_TYPES = ['prettier', 'eslint', 'tsc'];
 export async function runStaticForFile(db, root: string, cfg: CodeIntelConfig, relPath) {
     relPath = resolveProjectPath(root, relPath).rel;
     const out = {};
-    const isTs = /\.(ts|tsx)$/i.test(relPath);
+    const isTs = /\.(?:[mc]?ts|tsx)$/i.test(relPath);
     const isNode = /\.(mjs|cjs|js)$/i.test(relPath);
     const tasks: [string, Promise<{ available: boolean; version?: string; diagnostics?: ReturnType<typeof import("./normalize.mjs").diag>[]; skipped?: string }>][] = [
         ['prettier', runPrettier(root, relPath)],

@@ -2,6 +2,7 @@
 // Инструменты резолвятся из ЦЕЛЕВОГО проекта (его node_modules), не из codeintel.
 // Каждый раннер возвращает {available, version, diagnostics, skipped?} в нормализованном LSP-формате.
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -130,12 +131,31 @@ export async function runTsc(root: string, relPath) {
     } catch {
         return { available: false, version: '', diagnostics: [], skipped: 'typescript-not-resolved' };
     }
-    if (!/\.(ts|tsx)$/i.test(relPath)) return { available: false, version, diagnostics: [], skipped: 'not-ts' };
+    if (!/\.(?:[mc]?ts|tsx)$/i.test(relPath)) return { available: false, version, diagnostics: [], skipped: 'not-ts' };
     const target = resolveProjectPath(root, relPath).abs;
     const tsconfig = nearestUp(relPath, root, 'tsconfig.json');
     if (!tsconfig) return { available: false, version, diagnostics: [], skipped: 'no-tsconfig' };
     const abs = target.replace(/\\/g, '/');
     try {
+        if (Number(version.split('.')[0]) >= 7) {
+            const apiModule: typeof import('typescript/unstable/sync') =
+                await import(pathToFileURL(req.resolve('typescript/unstable/sync')).href);
+            const api = new apiModule.API({ cwd: root });
+            try {
+                const snapshot = api.updateSnapshot({ openProjects: [tsconfig] });
+                const program = snapshot.getProject(tsconfig)?.program;
+                const source = program?.getSourceFile(abs);
+                if (!source) return { available: false, version, diagnostics: [], skipped: 'not-in-project' };
+                const errors = [...program.getSyntacticDiagnostics(abs), ...program.getSemanticDiagnostics(abs)];
+                const diagnostics = errors.map(d => {
+                    const pos = source.getLineAndCharacterOfPosition(d.pos);
+                    return diag({ source: 'tsc', file: abs, line: pos.line + 1, character: pos.character + 1,
+                        severity: d.category === apiModule.DiagnosticCategory.Error ? Severity.Error : Severity.Warning,
+                        code: 'TS' + d.code, message: d.text });
+                });
+                return { available: true, version, diagnostics };
+            } finally { api.close(); }
+        }
         const { service } = getLanguageService(ts, tsconfig, root);
         const ds = [...service.getSyntacticDiagnostics(abs), ...service.getSemanticDiagnostics(abs)];
         const diagnostics = ds.map((d) => {
@@ -152,7 +172,7 @@ export async function runTsc(root: string, relPath) {
         });
         return { available: true, version, diagnostics };
     } catch (e) {
-        return { available: true, version, diagnostics: [diag({ source: 'tsc', file: abs, severity: Severity.Info, message: 'tsc: ' + e.message })] };
+        return { available: true, version, diagnostics: [diag({ source: 'tsc', file: abs, severity: Severity.Error, code: 'TSC_RUNNER_FAILED', message: 'tsc: ' + e.message })] };
     }
 }
 
