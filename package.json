@@ -15,7 +15,10 @@
     "tools/local-embedding/*.hpp",
     "tools/local-embedding/*.cpp",
     "tools/local-embedding/CMakeLists.txt",
-    "tools/local-embedding/README.md"
+    "tools/local-embedding/README.md",
+    "src/**/*.mts",
+    "bin/*.mts",
+    "tsconfig.json"
   ],
   "engines": {
     "node": ">=24"
@@ -26,11 +29,18 @@
     "codeintel-gateway": "bin/codeintel-gateway.mjs"
   },
   "exports": {
-    ".": "./src/core/index.mjs"
+    ".": {
+      "types": "./src/core/index.d.mts",
+      "import": "./src/core/index.mjs",
+      "default": "./src/core/index.mjs"
+    }
   },
   "scripts": {
     "test": "node --test --experimental-test-module-mocks test/*.test.mjs",
-    "bench:golden": "node bench/agent-golden.mjs"
+    "bench:golden": "node bench/agent-golden.mjs",
+    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
+    "typecheck": "npm run build -- --noEmit",
+    "prepare": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
@@ -39,8 +49,13 @@
     "chokidar": "^4.0.3",
     "ignore": "^5.3.2",
     "sqlite-vec": "0.1.9",
-    "typescript": "^5.9.3",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "typescript-parser": "npm:typescript@5.9.3",
+    "@types/node": "24.19.4"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "7.0.2"
+  },
+  "types": "./src/core/index.d.mts"
 }

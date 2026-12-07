@@ -9,3 +9,9 @@ logs/
 *.stackdump
 *.bak-*
 *.log
+
+# Built from the adjacent TypeScript sources.
+/src/**/*.mjs
+/bin/*.mjs
+/src/**/*.d.mts
+/bin/*.d.mts

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import ts from 'typescript';
+import ts from 'typescript-parser';
 import { DEFAULTS } from '../src/core/config.mjs';
 import { parse } from '../src/index/parser.mjs';
 import { langOf, walk } from '../src/index/walker.mjs';

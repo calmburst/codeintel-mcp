@@ -8,9 +8,9 @@
     "p95Ms": 2500
   },
   "queries": [
-    { "id": "hash-parts", "category": "symbol", "query": "hashParts", "relevant": [{ "file": "src/core/hash.mjs", "symbol": "hashParts" }] },
-    { "id": "expand-fts", "category": "symbol", "query": "expandForFts", "relevant": [{ "file": "src/core/ftsText.mjs", "symbol": "expandForFts" }] },
-    { "id": "parse-cli", "category": "symbol", "query": "parseArgs", "relevant": [{ "file": "src/cli.mjs", "symbol": "parseArgs" }] },
-    { "id": "job-identity", "category": "symbol", "query": "payloadIdentity", "relevant": [{ "file": "src/coordinator/policy.mjs", "symbol": "payloadIdentity" }] }
+    { "id": "hash-parts", "category": "symbol", "query": "hashParts", "relevant": [{ "file": "src/core/hash.mts", "symbol": "hashParts" }] },
+    { "id": "expand-fts", "category": "symbol", "query": "expandForFts", "relevant": [{ "file": "src/core/ftsText.mts", "symbol": "expandForFts" }] },
+    { "id": "parse-cli", "category": "symbol", "query": "parseArgs", "relevant": [{ "file": "src/cli.mts", "symbol": "parseArgs" }] },
+    { "id": "job-identity", "category": "symbol", "query": "payloadIdentity", "relevant": [{ "file": "src/coordinator/policy.mts", "symbol": "payloadIdentity" }] }
   ]
 }
