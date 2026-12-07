@@ -243,7 +243,7 @@ export function loadConfig(root = findProjectRoot()) {
         ? { ...DEFAULTS, embedder: 'nomic', embedDim: 1024, embedderVersion: 'qwen3-embedding-0.6b:1024' } : DEFAULTS;
     const trusted = merge(defaults, global);
     if (!explicit) trusted.embedder = provider;
-    if (provider === 'hash' && storedDim > 0 && !global.embedDim && !project.embedDim) trusted.embedDim = storedDim;
+    if ((!explicit || provider === 'hash') && storedDim > 0 && !global.embedDim && !project.embedDim) trusted.embedDim = storedDim;
     const key = canonicalProjectRoot(root).rootKey;
     const trustedProject = Array.isArray(global.trustedProjects)
         && global.trustedProjects.some(path => typeof path === 'string' && isAbsolute(path) && canonicalProjectRoot(path).rootKey === key);

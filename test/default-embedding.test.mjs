@@ -26,13 +26,13 @@ test('new projects use Gemma while an implicit older index retains Ollama', t =>
     mkdirSync(second);
     openIndexDb(second, { create: true, embedDim: 768 }).close();
     assert.equal(loadConfig(second).embedder, 'local');
-    const old = openIndexDb(root, { create: true, embedDim: 1024 });
+    const old = openIndexDb(root, { create: true, embedDim: 512 });
     old.exec("DELETE FROM meta WHERE key='initial_embedder'");
     old.close();
     assert.equal(loadConfig(root).embedder, 'nomic');
-    assert.equal(loadConfig(root).embedDim, 1024);
+    assert.equal(loadConfig(root).embedDim, 512);
     writeFileSync(join(root, '.codeintel/config.json'), JSON.stringify({ embedder: 'hash' }));
-    assert.equal(loadConfig(root).embedDim, 1024);
+    assert.equal(loadConfig(root).embedDim, 512);
     writeFileSync(join(root, '.codeintel/config.json'), JSON.stringify({ embedder: 'hash', embedDim: 16 }));
     assert.equal(loadConfig(root).embedDim, 16);
 });

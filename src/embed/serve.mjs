@@ -15,8 +15,11 @@ export async function serveLocalEmbeddings(root, cfg, { managedRuntime = false }
     if (cfg.embedder !== 'local') throw new CodeIntelError(ErrorCode.BAD_ARGS, 'embed_serve requires embedder="local"');
     const options = localProfile(cfg.localEmbedding);
     const assets = managedAssets();
+    const model = resolve(root, options.modelPath);
+    const managedModel = model === assets.model || (existsSync(model) && existsSync(assets.model)
+        && realpathSync.native(model) === realpathSync.native(assets.model));
     const useArchive = options.device === 'cpu' && options.llamaServer === 'llama-server'
-        && (managedRuntime || options.modelPath === assets.model || (assets.archive && existsSync(join(assets.cache, assets.archive))));
+        && (managedRuntime || managedModel || (assets.archive && existsSync(join(assets.cache, assets.archive))));
     if (useArchive && (!assets.archive || !existsSync(join(assets.cache, assets.archive)))) {
         throw new Error('Отсутствует проверенный CPU runtime. Выполните codeintel embed_setup.');
     }
