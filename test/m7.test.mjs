@@ -93,6 +93,17 @@ test('MCP лёгкие: index_status, search, impact, check_status отвеча�
     }
 });
 
+test('job_status marks an unknown job as an MCP error but listing remains successful', async () => {
+    const client = mkClient();
+    try {
+        const missing = await client.callToolRaw('job_status', { jobId: 'missing-job-fixture' });
+        assert.equal(missing.isError, true);
+        assert.equal(JSON.parse(missing.content[0].text).code, 'JOB_NOT_FOUND');
+        const listed = await callJson(client, 'job_status', {});
+        assert.ok(Array.isArray(listed.jobs));
+    } finally { await client.stop(); }
+});
+
 test('MCP тяжёлые: test_affected возвращает jobId и не блокирует; job_status доходит до done', async () => {
     const c = mkClient();
     try {

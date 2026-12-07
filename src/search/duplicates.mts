@@ -404,7 +404,7 @@ export function findDuplicates(
         });
         const pairSim = (i, j) => simOf.get(simKey(i, j));
         const buildCluster = (idx, loose) => {
-            let maxSim = 0;
+            let maxSim = -Infinity;
             let sum = 0;
             let cnt = 0;
             for (let a = 0; a < idx.length; a++)
@@ -417,8 +417,8 @@ export function findDuplicates(
                 }
             return {
                 size: idx.length,
-                maxSim,
-                avgSim: cnt ? +(sum / cnt).toFixed(4) : maxSim,
+                maxSim: cnt ? maxSim : 0,
+                avgSim: cnt ? +(sum / cnt).toFixed(4) : 0,
                 files: new Set(idx.map((i) => items[i].file)).size,
                 loose: !!loose,
                 members: idx

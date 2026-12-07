@@ -68,6 +68,26 @@ export function localProfile(settings: Partial<typeof localDefaults>) {
     return { ...options, ...model, url: url.origin, space, key };
 }
 
+async function errorPreview(body: ReadableStream<Uint8Array> | null): Promise<string> {
+    if (!body) return '';
+    const reader = body.getReader();
+    const prefix = new Uint8Array(500);
+    let used = 0;
+    const cancel = () => { void reader.cancel().catch(() => {}); };
+    const timer = setTimeout(cancel, 250);
+    try {
+        while (used < prefix.length) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const part = value.subarray(0, prefix.length - used);
+            prefix.set(part, used);
+            used += part.length;
+        }
+    } catch { /* The HTTP status still identifies the failure. */ }
+    finally { clearTimeout(timer); cancel(); reader.releaseLock(); }
+    return new TextDecoder().decode(prefix.subarray(0, used));
+}
+
 export function localEmbedder(cfg: CodeIntelConfig) {
     const p = localProfile(cfg.localEmbedding);
     const allowed = p.url === new URL(cfg.runtimeTrust?.localUrl ?? localDefaults.url).origin;
@@ -100,7 +120,7 @@ export function localEmbedder(cfg: CodeIntelConfig) {
                 body: JSON.stringify({ key: p.key, kind: kind === 'query' ? 'query' : 'document', texts }),
                 signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
             });
-            if (!r.ok) throw new Error(`local embed ${r.status}: ${(await r.text()).slice(0, 500)}`);
+            if (!r.ok) throw new Error(`local embed ${r.status}: ${await errorPreview(r.body)}`);
             const data = await r.json();
             if (data.key !== p.key || !Array.isArray(data.embeddings) || data.embeddings.length !== texts.length) {
                 throw new Error('local embed returned a different profile or batch size');

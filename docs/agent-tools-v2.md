@@ -45,7 +45,7 @@ Coverage read paths не создают и не мигрируют таблиц�
 
 ## Observability и quality gate
 
-`profile` читает bounded `profile.jsonl` выбранного состояния проекта (не более 2 MiB/2000 событий): end-to-end p50/p95, фазы, output bytes, cache hits/misses и degradation. Telemetry best-effort и никогда не ломает рабочую команду. Новые проекты хранят состояние в `CODEINTEL_HOME/projects/<имя>-<хеш-пути>/`, существующий inline `.codeintel` сохраняет приоритет до отдельной миграции.
+`profile` читает bounded `profile.jsonl` выбранного состояния проекта (не более 2 MiB/2000 событий): end-to-end p50/p95, фазы, output bytes, cache hits/misses и degradation. Telemetry best-effort и никогда не ломает рабочую команду. Новые проекты хранят состояние в `CODEINTEL_HOME/projects/<имя>-<хеш-пути>/`, при существующем внешнем индексе каталог только с локальными настройками его не перекрывает. Если индексы есть в обоих каталогах, CodeIntel сообщает о конфликте. Путь к индексу указан в поле `indexDb` команды `init`; порядок выбора и переноса хранилища описан в [README](../README.md#установка).
 
 Durable L2 jobs публикуют fenced `progress` (`reconcile`, `embedding`, `checks`, `done`) в `job_status`; старый worker с протухшим lease не может перезаписать состояние нового. Полный stdout/stderr каждого test/build/e2e/coverage subprocess сохраняется в `$CODEINTEL_HOME/job-logs/<хеш-корня>/` под правами оператора, включая проекты с inline-состоянием. Новый result возвращает bounded diagnostic и абсолютный `logPath`; старые сохранённые relative paths остаются прежними. TAP summary сканируется с фиксированной памятью без загрузки transcript целиком. List-вызов возвращает компактные summaries без многомегабайтных payload/results; полный result доступен только по явному `jobId`.
 

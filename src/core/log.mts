@@ -34,6 +34,7 @@ export const log = {
 export const ErrorCode = {
     NO_PROJECT: 'NO_PROJECT',
     NO_INDEX: 'NO_INDEX',
+    JOB_NOT_FOUND: 'JOB_NOT_FOUND',
     DB: 'DB',
     VEC_UNAVAILABLE: 'VEC_UNAVAILABLE',
     EMBEDDER_UNAVAILABLE: 'EMBEDDER_UNAVAILABLE',

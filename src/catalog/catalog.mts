@@ -146,7 +146,10 @@ export function scanRoots(cfg: CodeIntelConfig) {
                 const key = rootKey(dir);
                 const id = registerProject(dir);
                 seen.push({ id, root: dir, name: e.name });
-                if (!before.has(key)) added++;
+                if (!before.has(key)) {
+                    before.add(key);
+                    added++;
+                }
                 refreshSummary(dir, id, cfg);
             } catch (error) {
                 if (!isAccessDenied(error)) throw error;

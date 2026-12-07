@@ -293,6 +293,13 @@ export function listStoredJobs(root: string, { limit = 100 }: { limit?: number }
     } finally { db.close(); }
 }
 
+export function hasPendingJobs(): boolean {
+    const db = openCoordinatorReadDb();
+    try {
+        return !!db.prepare("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1").get();
+    } finally { db.close(); }
+}
+
 export function coordinatorSnapshot() {
     const db = openCoordinatorReadDb();
     try {

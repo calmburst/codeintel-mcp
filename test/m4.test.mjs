@@ -72,10 +72,14 @@ test('scope=all: поиск по всем проектам', async () => {
 });
 
 test('новая папка подхватывается повторным сканом (автодетект)', async () => {
-    await mkProject('new-repo', { 'x.mjs': 'export const y=1;\n' });
+    mkdirSync(join(ROOTS, 'new-repo'));
+    writeFileSync(join(ROOTS, 'new-repo', 'x.mjs'), 'export const y=1;\n');
     const before = listProjects().map((p) => p.name);
-    assert.ok(!before.includes('new-repo') || true); // new-repo уже зарегистрирован через init mkProject
-    const r = scanRoots(cfg);
+    assert.ok(!before.includes('new-repo'));
+    const repeated = { ...cfg, roots: [ROOTS, ROOTS] };
+    const r = scanRoots(repeated);
+    assert.equal(r.added, 1);
+    assert.equal(scanRoots(repeated).added, 0);
     const names = listProjects().map((p) => p.name);
     assert.ok(names.includes('new-repo'), 'новая папка зарегистрирована сканом');
     assert.ok(r.scanned >= 3);

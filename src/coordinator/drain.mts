@@ -8,6 +8,7 @@ import {
     attachWorker,
     claimNextJob,
     coordinatorSnapshot,
+    hasPendingJobs,
     failOrRetryJob,
     getStoredJob,
     heartbeatCoordinatorLock,
@@ -102,10 +103,7 @@ export async function runDrain(options: Record<string, any> = {}) {
                 }
             }
 
-            const snapshot = coordinatorSnapshot();
-            const queued = Number(snapshot.counts.queued || 0);
-            const running = Number(snapshot.counts.running || 0);
-            if (!claimed && active.size === 0 && queued === 0 && running === 0) {
+            if (!claimed && active.size === 0 && !hasPendingJobs()) {
                 idleSince ??= Date.now();
                 if (Date.now() - idleSince >= limits.idleMs) break;
             } else {

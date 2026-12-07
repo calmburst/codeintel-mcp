@@ -172,11 +172,16 @@ test('exact branch пропускает NL, использует NOCASE index и
         .all(...ids)
         .map((row) => row.path);
     assert.deepEqual(paths, ['nested/foo_bar.mjs']);
-    const plan = db
-        .prepare("EXPLAIN QUERY PLAN SELECT c.chunk_id FROM chunks c JOIN files f ON f.file_id=c.file_id WHERE c.kind<>'window' AND c.symbol_name=? COLLATE NOCASE")
-        .all('underscoredHelper')
-        .map((row) => row.detail)
-        .join(' ');
+    const plans = [];
+    const capture = { prepare(sql) {
+        const statement = db.prepare(sql);
+        return { all(...params) {
+            plans.push(...db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...params));
+            return statement.all(...params);
+        } };
+    } };
+    assert.ok(exactCandidateIds(capture, 'underscoredHelper', {}, 10).length);
+    const plan = plans.map(row => row.detail).join(' ');
     assert.match(plan, /idx_chunks_symbol_nocase/i);
     const lexical = await search(root, cfg, { query: 'underscored helper', k: 3, explain: true });
     const helper = lexical.results.find((item) => item.symbol === 'underscoredHelper');

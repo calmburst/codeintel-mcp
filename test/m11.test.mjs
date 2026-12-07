@@ -62,6 +62,27 @@ test('анти-чейнинг: A~B, B~C, A!~C → клики {A,B} и {B,C}, Н�
     assert.deepEqual(keys, ['0,1', '1,2']);
 });
 
+test('negative cosine is preserved as the actual maximum of a duplicate family', async t => {
+    const root = tmpProject({ 'a.mjs': sharedBody('first'), 'b.mjs': sharedBody('second') });
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const cfg = await initHashProject(root);
+    await indexAndEmbed(root, cfg);
+    const db = openIndexDb(root);
+    try {
+        const ids = db.prepare("SELECT chunk_id FROM chunks WHERE kind='function' ORDER BY chunk_id").all();
+        assert.equal(ids.length, 2);
+        for (const [i, row] of ids.entries()) {
+            const vector = new Float32Array(cfg.embedDim);
+            vector[0] = i ? -1 : 1;
+            db.prepare('UPDATE vec_chunks SET embedding=? WHERE chunk_id=?').run(vector, BigInt(row.chunk_id));
+        }
+        const result = findDuplicates(root, cfg, { db, threshold: -1, minLen: 0, kinds: ['function'] });
+        assert.equal(result.clusters.length, 1);
+        assert.equal(result.clusters[0].maxSim, -1);
+        assert.equal(result.clusters[0].avgSim, -1);
+    } finally { db.close(); }
+});
+
 test('полная клика: 3 взаимно-смежных узла → один кластер размера 3', () => {
     const adj = new Map([
         [0, new Set([1, 2])],

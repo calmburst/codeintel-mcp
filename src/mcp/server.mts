@@ -18,7 +18,7 @@ import { catalogSearch } from '../catalog/catalog.mjs';
 import { checkStatusL0 } from '../checks/policy.mjs';
 import { statusSummary, invalidate } from '../checks/cache.mjs';
 import { startJob, getJob, listJobSummaries, cancelJob, coordinatorStatus } from '../checks/jobManager.mjs';
-import { log } from '../core/log.mjs';
+import { CodeIntelError, ErrorCode, log } from '../core/log.mjs';
 import { createProfileSpan } from '../core/profile.mjs';
 import { profileSummary } from '../core/profile.mjs';
 import { doctor } from '../agent/doctor.mjs';
@@ -179,7 +179,12 @@ function createMcpServer(root: string) {
     );
     light('index_status', { refresh: z.boolean().optional() }, (a, s) => indexStatus(s.root, { refresh: a.refresh ?? true }));
     light('cache_invalidate', { target: z.string().optional() }, (a, s) => invalidate(s.root, s.cfg, { target: a.target }));
-    light('job_status', { jobId: z.string().optional() }, (a, s) => (a.jobId ? getJob(s.root, a.jobId) || { error: 'нет задачи' } : { jobs: listJobSummaries(s.root) }));
+    light('job_status', { jobId: z.string().optional() }, (a, s) => {
+        if (a.jobId === undefined) return { jobs: listJobSummaries(s.root) };
+        const job = getJob(s.root, a.jobId);
+        if (!job) throw new CodeIntelError(ErrorCode.JOB_NOT_FOUND, 'нет задачи');
+        return job;
+    });
     light('job_cancel', { jobId: z.string() }, (a, s) => ({ cancelled: cancelJob(s.root, a.jobId) }));
     light('coordinator_status', {}, () => coordinatorStatus());
     light('doctor', { file: z.string().optional(), symbol: z.union([z.string(), symbolRef]).optional(), query: z.string().optional(), k: z.number().optional() }, (a, s) =>
