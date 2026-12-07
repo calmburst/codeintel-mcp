@@ -1,0 +1,13 @@
+{
+  "_comment": "Образец конфигурации MCP: ЕДИНОЕ подключение агента к федерирующему шлюзу-демону codeintel (§7.1a/§15). Шлюз сам федерирует утилиту + serena + CRG в один тулсет. При адаптации этой модели прямые записи serena/code-review-graph из .mcp.json убираются — их заменяет шлюз (одно тёплое состояние на двоих агентов). Порт по умолчанию 7077 (CODEINTEL_GATEWAY_PORT).",
+  "mcpServers": {
+    "codeintel": {
+      "type": "http",
+      "url": "http://127.0.0.1:7077/mcp",
+      "headers": {
+        "Authorization": "Bearer <local-token>",
+        "X-Codeintel-Root": "/path/to/project"
+      }
+    }
+  }
+}

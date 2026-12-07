@@ -1,0 +1,46 @@
+{
+  "name": "codeintel",
+  "version": "0.2.0",
+  "description": "Локальный семантический, символьный и структурный поиск по коду для CLI и MCP.",
+  "type": "module",
+  "files": [
+    "bin/*.mjs",
+    "src/**/*.mjs",
+    "scripts/**/*.ps1",
+    "hooks/**/*.{ps1,json}",
+    "docs/**/*.md",
+    "bench/**/*.{mjs,py,json}",
+    "test/**/*.{mjs,ps1}",
+    "tools/local-embedding/*.py",
+    "tools/local-embedding/*.hpp",
+    "tools/local-embedding/*.cpp",
+    "tools/local-embedding/CMakeLists.txt",
+    "tools/local-embedding/README.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "codeintel": "bin/codeintel.mjs",
+    "codeintel-mcp": "bin/codeintel-mcp.mjs",
+    "codeintel-gateway": "bin/codeintel-gateway.mjs"
+  },
+  "exports": {
+    ".": "./src/core/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test --experimental-test-module-mocks test/*.test.mjs",
+    "bench:golden": "node bench/agent-golden.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "chokidar": "^4.0.3",
+    "ignore": "^5.3.2",
+    "sqlite-vec": "0.1.9",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
+  },
+  "license": "MIT"
+}

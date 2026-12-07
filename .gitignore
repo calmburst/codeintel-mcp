@@ -1,0 +1,11 @@
+node_modules/
+debug_logs/
+logs/
+.codeintel/
+.code-review-graph/
+.serena/
+/.codex/config.toml
+/.mcp.json
+*.stackdump
+*.bak-*
+*.log
